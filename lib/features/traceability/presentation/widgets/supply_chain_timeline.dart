@@ -24,7 +24,7 @@ class SupplyChainTimeline extends StatelessWidget {
   Widget build(BuildContext context) {
     final handover = timeline.handover;
     final loadedAt = timeline.loadedAtUtc;
-    final arrivedAt = timeline.arrivedAtUtc;
+    final arrivedList = timeline.arrivedHandovers;
     final schoolScanned = timeline.schoolScannedAtUtc;
 
     final kitchenWait = timeline.kitchenWaitMinutes;
@@ -87,23 +87,55 @@ class SupplyChainTimeline extends StatelessWidget {
                 isDone: loadedAt != null,
                 isWarning: timeline.hasKitchenDelay,
                 showConnector: true,
-                connectorLabel: roadTransit != null
+                connectorLabel: arrivedList.length <= 1 && roadTransit != null
                     ? 'Durasi transit jalan: ${formatDurationMinutes(roadTransit)}'
                     : null,
-                connectorWarning: timeline.hasRoadDelay,
+                connectorWarning:
+                    arrivedList.length <= 1 && timeline.hasRoadDelay,
               ),
-              _TimelineStepRow(
-                stepTitle: 'Tiba di Sekolah',
-                timestampText: arrivedAt != null
-                    ? formatWibDateTime(arrivedAt)
-                    : (schoolScanned != null
-                          ? '${formatWibDateTime(schoolScanned)} (Scan Sekolah)'
-                          : 'Dalam pengiriman / belum tiba'),
-                detailText: _buildArrivalDetail(handover, schoolScanned),
-                isDone: arrivedAt != null || schoolScanned != null,
-                isWarning: timeline.hasRoadDelay,
-                showConnector: false,
-              ),
+              if (arrivedList.isEmpty)
+                _TimelineStepRow(
+                  stepTitle: 'Tiba di Sekolah',
+                  timestampText: schoolScanned != null
+                      ? '${formatWibDateTime(schoolScanned)} (Scan Sekolah)'
+                      : 'Dalam pengiriman / belum tiba',
+                  detailText: _buildArrivalDetail(null, schoolScanned),
+                  isDone: schoolScanned != null,
+                  isWarning: false,
+                  showConnector: false,
+                )
+              else
+                for (var i = 0; i < arrivedList.length; i++) ...[
+                  () {
+                    final drop = arrivedList[i];
+                    final perSchoolScan = drop.schoolId != null
+                        ? (timeline.schoolScansBySchoolId[drop.schoolId!] ??
+                              (arrivedList.length == 1 ? schoolScanned : null))
+                        : (arrivedList.length == 1 ? schoolScanned : null);
+                    final dropTransit = timeline.transitMinutesFor(drop);
+                    final dropDelayed =
+                        dropTransit != null && dropTransit >= 60;
+                    final hasMore = i < arrivedList.length - 1;
+                    final titleText =
+                        (drop.schoolName != null &&
+                            drop.schoolName!.trim().isNotEmpty)
+                        ? 'Tiba di ${drop.schoolName!.trim()}'
+                        : 'Tiba di Sekolah';
+
+                    return _TimelineStepRow(
+                      stepTitle: titleText,
+                      timestampText: formatWibDateTime(drop.arrivedAtUtc!),
+                      detailText: _buildArrivalDetail(drop, perSchoolScan),
+                      isDone: true,
+                      isWarning: dropDelayed,
+                      showConnector: hasMore,
+                      connectorLabel: arrivedList.length > 1 && dropTransit != null
+                          ? 'Durasi transit: ${formatDurationMinutes(dropTransit)}'
+                          : null,
+                      connectorWarning: dropDelayed,
+                    );
+                  }(),
+                ],
             ],
           ),
         ),
@@ -132,6 +164,9 @@ class SupplyChainTimeline extends StatelessWidget {
         parts.add(handover.schoolName!);
       } else {
         parts.add('Tiba di gerbang sekolah');
+      }
+      if (handover.deliveredPortions != null && handover.deliveredPortions! > 0) {
+        parts.add('${handover.deliveredPortions} porsi');
       }
       if (handover.arriveCoordsText != null) {
         parts.add('GPS ${handover.arriveCoordsText}');

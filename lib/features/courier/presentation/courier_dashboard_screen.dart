@@ -424,10 +424,14 @@ class _CourierDeliveryTile extends StatelessWidget {
           icon: Icons.qr_code_2_rounded,
           label: batch.batchCode,
         ),
-        if (batch.portionCount > 0)
+        if ((handover?.deliveredPortions ?? batch.portionCount) > 0)
           BorderlessMetaItem(
             icon: Icons.restaurant_rounded,
-            label: '${batch.portionCount} porsi',
+            label:
+                (stage == CourierDeliveryFilter.inTransit &&
+                    handover?.deliveredPortions != null)
+                ? 'Sisa ${handover!.deliveredPortions} porsi'
+                : '${handover?.deliveredPortions ?? batch.portionCount} porsi',
           ),
         if (handover?.schoolName != null && handover!.schoolName!.isNotEmpty)
           BorderlessMetaItem(

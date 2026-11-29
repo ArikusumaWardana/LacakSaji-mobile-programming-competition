@@ -27,6 +27,7 @@ import 'package:lacak_saji/features/alerts/domain/cluster_alert_models.dart';
 import 'package:lacak_saji/features/allergens/domain/allergen_models.dart';
 import 'package:lacak_saji/features/auth/domain/auth_models.dart';
 import 'package:lacak_saji/features/auth/presentation/auth_controller.dart';
+import 'package:lacak_saji/features/courier/presentation/courier_scan_screen.dart';
 import 'package:lacak_saji/features/kitchen/data/kitchen_repository.dart';
 import 'package:lacak_saji/features/kitchen/domain/kitchen_models.dart';
 import 'package:lacak_saji/features/kitchen/presentation/create_batch_screen.dart';
@@ -42,6 +43,7 @@ import 'package:lacak_saji/features/settings/presentation/team_security_provider
 import 'package:lacak_saji/features/traceability/data/traceability_repository.dart';
 import 'package:lacak_saji/features/traceability/domain/traceability_models.dart';
 import 'package:lacak_saji/features/traceability/presentation/traceability_providers.dart';
+import 'package:lacak_saji/features/traceability/presentation/widgets/supply_chain_timeline.dart';
 
 class _MemorySecureKeyStore implements SecureKeyStore {
   final Map<String, String> _store = {};
@@ -644,6 +646,7 @@ void main() {
 
       await tester.pumpWidget(
         ProviderScope(
+          key: UniqueKey(),
           overrides: [
             sharedPreferencesProvider.overrideWithValue(prefs),
             appDatabaseProvider.overrideWithValue(db),
@@ -834,6 +837,7 @@ void main() {
 
       await tester.pumpWidget(
         ProviderScope(
+          key: UniqueKey(),
           overrides: [
             sharedPreferencesProvider.overrideWithValue(prefs),
             appDatabaseProvider.overrideWithValue(db),
@@ -1119,4 +1123,435 @@ void main() {
       expect(created.qrPayload.allergenTags, const ['kedelai', 'telur']);
     },
   );
+
+  test(
+    'Courier rules: arriveAtSchool requires schoolId, blocks duplicate school drop, and loadAtKitchen enforces maxSchoolsCount',
+    () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final ed25519 = Ed25519Service(secureStore: _MemorySecureKeyStore());
+      final pubB64 = await ed25519.getOrCreatePublicKeyB64(sppgId: sppgId);
+      final keyId = await Ed25519Service.deriveDeterministicKeyId(pubB64);
+
+      final kitchen = KitchenProfile(
+        id: sppgId,
+        ownerUserId: kitchenAdmin.id,
+        regNumber: 'BGN-PWT-2026-001',
+        inviteCode: 'SPPG-PWT-01',
+        name: 'SPPG Purwokerto Utara',
+        adm4Code: '33.02.26.1001',
+        lat: -7.4201,
+        lng: 109.2314,
+        publicKey: pubB64,
+        isVerified: true,
+      );
+
+      final sealedEpoch =
+          DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000 - 1200;
+      final canonical = BatchQrPayload.buildCanonicalSigningString(
+        batchId: 'batch-limit-1',
+        batchCode: 'BCH-LIM-01',
+        sppgId: sppgId,
+        menuName: 'Nasi Telur',
+        riskCategory: 'MEDIUM',
+        sealedAtEpochSec: sealedEpoch,
+        timestampSource: 'server_verified',
+        keyId: keyId,
+      );
+      final sig = await ed25519.signCanonicalPayload(
+        sppgId: sppgId,
+        canonicalData: canonical,
+      );
+      final qr = BatchQrPayload(
+        batchId: 'batch-limit-1',
+        batchCode: 'BCH-LIM-01',
+        sppgId: sppgId,
+        menuName: 'Nasi Telur',
+        riskCategory: 'MEDIUM',
+        sealedAtEpochSec: sealedEpoch,
+        timestampSource: 'server_verified',
+        signatureB64: sig,
+        keyId: keyId,
+      );
+
+      final repo = SupabaseTraceabilityRepository(
+        client: null,
+        database: db,
+        ed25519Service: ed25519,
+      );
+
+      // 1. Load #1 succeeds
+      await repo.recordCourierScan(
+        kitchen: kitchen,
+        actor: courierUser,
+        qrPayload: qr,
+        mode: CourierScanMode.loadAtKitchen,
+        isOffline: true,
+        maxSchoolsCount: 2,
+      );
+
+      // 2. Arrive without schoolId is rejected
+      await expectLater(
+        () => repo.recordCourierScan(
+          kitchen: kitchen,
+          actor: courierUser,
+          qrPayload: qr,
+          mode: CourierScanMode.arriveAtSchool,
+          isOffline: true,
+          schoolId: null,
+        ),
+        throwsA(isA<FormatException>()),
+      );
+
+      // 3. Drop SDN 1 & SDN 2
+      await repo.recordCourierScan(
+        kitchen: kitchen,
+        actor: courierUser,
+        qrPayload: qr,
+        mode: CourierScanMode.arriveAtSchool,
+        isOffline: true,
+        schoolId: sdn1Id,
+        schoolName: 'SDN 1 Purwokerto',
+      );
+      await repo.recordCourierScan(
+        kitchen: kitchen,
+        actor: courierUser,
+        qrPayload: qr,
+        mode: CourierScanMode.arriveAtSchool,
+        isOffline: true,
+        schoolId: sdn2Id,
+        schoolName: 'SDN 2 Purwokerto',
+      );
+
+      // 4. Duplicate drop on SDN 1 is rejected
+      await expectLater(
+        () => repo.recordCourierScan(
+          kitchen: kitchen,
+          actor: courierUser,
+          qrPayload: qr,
+          mode: CourierScanMode.arriveAtSchool,
+          isOffline: true,
+          schoolId: sdn1Id,
+          schoolName: 'SDN 1 Purwokerto',
+        ),
+        throwsA(isA<FormatException>()),
+      );
+
+      // 5. 3rd load scan beyond maxSchoolsCount = 2 is rejected
+      await expectLater(
+        () => repo.recordCourierScan(
+          kitchen: kitchen,
+          actor: courierUser,
+          qrPayload: qr,
+          mode: CourierScanMode.loadAtKitchen,
+          isOffline: true,
+          maxSchoolsCount: 2,
+        ),
+        throwsA(isA<FormatException>()),
+      );
+    },
+  );
+
+  testWidgets(
+    'CourierScanScreen: loadAtKitchen asks confirmation before recording, and arriveAtSchool disables already-dropped schools',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      final ed25519 = Ed25519Service(secureStore: _MemorySecureKeyStore());
+      final pubB64 = await ed25519.getOrCreatePublicKeyB64(sppgId: sppgId);
+
+      final kitchen = KitchenProfile(
+        id: sppgId,
+        ownerUserId: kitchenAdmin.id,
+        regNumber: 'BGN-PWT-2026-001',
+        inviteCode: 'SPPG-PWT-01',
+        name: 'SPPG Purwokerto Utara',
+        adm4Code: '33.02.26.1001',
+        lat: -7.4201,
+        lng: 109.2314,
+        publicKey: pubB64,
+        isVerified: true,
+      );
+
+      final kitchenRepo = SupabaseKitchenRepository(
+        client: null,
+        database: db,
+        ed25519Service: ed25519,
+      );
+      final batchItem = await kitchenRepo.createSealedBatch(
+        kitchen: kitchen,
+        menuName: 'Nasi Ayam Goreng',
+        portionCount: 150,
+        riskCategory: FoodRiskCategory.medium,
+        photo: CapturedWebpPhoto(
+          filePath: 'dummy_courier.webp',
+          bytes: Uint8List.fromList([1, 2, 3]),
+          sizeBytes: 3,
+        ),
+        isOffline: true,
+      );
+      final qr = batchItem.qrPayload;
+      final sealedEpoch = qr.sealedAtEpochSec;
+
+      final repo = SupabaseTraceabilityRepository(
+        client: null,
+        database: db,
+        ed25519Service: ed25519,
+      );
+      final fakeKitchenRepo = _CourierTestKitchenRepo(
+        schools: [
+          PartnerSchoolItem(
+            id: sdn1Id,
+            sppgId: sppgId,
+            name: 'SDN 1 Purwokerto',
+            npsn: '20301901',
+            adm4Code: '33.02.26.1001',
+            puskesmasWa: '628112800001',
+            verificationStatus: SchoolVerificationStatus.approved,
+            dailyStatus: SchoolDailyStatus.notScanned,
+            createdAtUtc: DateTime.utc(2026, 11, 20),
+          ),
+          PartnerSchoolItem(
+            id: sdn2Id,
+            sppgId: sppgId,
+            name: 'SDN 2 Purwokerto',
+            npsn: '20301902',
+            adm4Code: '33.02.26.1003',
+            puskesmasWa: '628112800001',
+            verificationStatus: SchoolVerificationStatus.approved,
+            dailyStatus: SchoolDailyStatus.notScanned,
+            createdAtUtc: DateTime.utc(2026, 11, 20),
+          ),
+        ],
+      );
+
+      void Function(String)? triggerScan;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(prefs),
+            appDatabaseProvider.overrideWithValue(db),
+            pendingSyncCountProvider.overrideWith((ref) => Stream.value(0)),
+            isOfflineProvider.overrideWith((ref) => Stream.value(true)),
+            kitchenRepositoryProvider.overrideWithValue(fakeKitchenRepo),
+            traceabilityRepositoryProvider.overrideWithValue(repo),
+            courierQrScannerViewBuilderProvider.overrideWithValue(
+              (context, torchEnabled, onDetected) {
+                triggerScan = onDetected;
+                return const SizedBox.expand();
+              },
+            ),
+            authControllerProvider.overrideWith(
+              () => _FixedAuthController(
+                AuthState(
+                  status: AuthStatus.authenticated,
+                  profile: courierUser,
+                  kitchen: kitchen,
+                  institutionRole: InstitutionMemberRole.courier,
+                ),
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const CourierScanScreen(
+              initialMode: CourierScanMode.loadAtKitchen,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Scan in loadAtKitchen -> shows confirmation dialog; Batal does NOT save
+      triggerScan!(qr.toMinifiedJson());
+      await tester.pumpAndSettle();
+      expect(find.text('Konfirmasi Muat Batch'), findsOneWidget);
+      await tester.tap(find.text('Batal'));
+      await tester.pumpAndSettle();
+
+      var handovers = await repo.fetchBatchHandovers(
+        sppgId: sppgId,
+        batchId: qr.batchId,
+        isOffline: true,
+      );
+      expect(handovers, isEmpty);
+
+      // 2. Scan again -> Ya, Muat Sekarang saves handover
+      triggerScan!(qr.toMinifiedJson());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Ya, Muat Sekarang'));
+      await tester.pumpAndSettle();
+      expect(find.text('Muat Batch Berhasil Dicatat'), findsOneWidget);
+      await tester.tap(find.text('Selesai'));
+      await tester.pumpAndSettle();
+
+      // Pre-record SDN 1 arrived with 60 portions (out of 150 total)
+      await repo.recordCourierScan(
+        kitchen: kitchen,
+        actor: courierUser,
+        qrPayload: qr,
+        mode: CourierScanMode.arriveAtSchool,
+        isOffline: true,
+        schoolId: sdn1Id,
+        schoolName: 'SDN 1 Purwokerto',
+        deliveredPortions: 60,
+        totalBatchPortions: 150,
+      );
+
+      // After dropping 60/150 at SDN 1, fetchCourierDeliveries keeps 1 inTransit leg (90 porsi) + 1 completed (60 porsi)
+      final deliveriesPartial = await repo.fetchCourierDeliveries(
+        kitchen: kitchen,
+      );
+      final partialTransit = deliveriesPartial
+          .where((d) => d.batch.id == qr.batchId && d.stage == CourierDeliveryFilter.inTransit)
+          .toList();
+      final partialDone = deliveriesPartial
+          .where((d) => d.batch.id == qr.batchId && d.stage == CourierDeliveryFilter.completed)
+          .toList();
+      expect(partialTransit.length, 1);
+      expect(partialTransit.first.handover?.deliveredPortions, 90);
+      expect(partialDone.length, 1);
+      expect(partialDone.first.handover?.deliveredPortions, 60);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(prefs),
+            appDatabaseProvider.overrideWithValue(db),
+            pendingSyncCountProvider.overrideWith((ref) => Stream.value(0)),
+            isOfflineProvider.overrideWith((ref) => Stream.value(true)),
+            kitchenRepositoryProvider.overrideWithValue(fakeKitchenRepo),
+            traceabilityRepositoryProvider.overrideWithValue(repo),
+            courierQrScannerViewBuilderProvider.overrideWithValue(
+              (context, torchEnabled, onDetected) {
+                triggerScan = onDetected;
+                return const SizedBox.expand();
+              },
+            ),
+            authControllerProvider.overrideWith(
+              () => _FixedAuthController(
+                AuthState(
+                  status: AuthStatus.authenticated,
+                  profile: courierUser,
+                  kitchen: kitchen,
+                  institutionRole: InstitutionMemberRole.courier,
+                ),
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: CourierScanScreen(
+              key: UniqueKey(),
+              initialMode: CourierScanMode.arriveAtSchool,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 3. Scan in arriveAtSchool without pre-selected school -> opens mandatory picker
+      triggerScan!(qr.toMinifiedJson());
+      await tester.pumpAndSettle();
+      expect(find.text('Pilih Sekolah Tujuan Drop'), findsOneWidget);
+      expect(find.text('Sudah Diantar'), findsOneWidget);
+      expect(find.text('Sisa Porsi Tersedia: 90 Porsi'), findsOneWidget);
+
+      // Tapping already-dropped SDN 1 does nothing; tapping SDN 2 enables confirm
+      await tester.tap(find.text('SDN 1 Purwokerto'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('SDN 2 Purwokerto'));
+      await tester.pumpAndSettle();
+
+      // Entering 95 (> 90 remaining) shows validation error
+      final qtyField = find.byType(TextField).last;
+      await tester.enterText(qtyField, '95');
+      await tester.tap(find.text('Konfirmasi Tiba di Sekolah'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Jumlah melebihi sisa porsi tersedia (90 porsi).'),
+        findsOneWidget,
+      );
+
+      // Entering 90 succeeds
+      await tester.enterText(qtyField, '90');
+      await tester.tap(find.text('Konfirmasi Tiba di Sekolah'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Kedatangan di Sekolah Dicatat'), findsOneWidget);
+      handovers = await repo.fetchBatchHandovers(
+        sppgId: sppgId,
+        batchId: qr.batchId,
+        isOffline: true,
+      );
+      expect(handovers.length, 2);
+      expect(handovers.map((h) => h.schoolId).toSet(), {sdn1Id, sdn2Id});
+      expect(
+        handovers.firstWhere((h) => h.schoolId == sdn1Id).deliveredPortions,
+        60,
+      );
+      expect(
+        handovers.firstWhere((h) => h.schoolId == sdn2Id).deliveredPortions,
+        90,
+      );
+
+      // Verify fetchCourierDeliveries: after all 150 portions dropped (60+90), 0 remain inTransit
+      final deliveriesAfterAll = await repo.fetchCourierDeliveries(
+        kitchen: kitchen,
+      );
+      expect(
+        deliveriesAfterAll
+            .where((d) => d.batch.id == qr.batchId && d.stage == CourierDeliveryFilter.inTransit)
+            .length,
+        0,
+      );
+      expect(
+        deliveriesAfterAll
+            .where((d) => d.batch.id == qr.batchId && d.stage == CourierDeliveryFilter.completed)
+            .length,
+        2,
+      );
+
+      // 4. SPPG SupplyChainTimeline renders each dropped school separately
+      final timeline = await repo.fetchSupplyChainTimeline(
+        sppgId: sppgId,
+        batchId: qr.batchId,
+        sealedAtUtc: DateTime.fromMillisecondsSinceEpoch(
+          sealedEpoch * 1000,
+          isUtc: true,
+        ),
+      );
+      expect(timeline.arrivedHandovers.length, 2);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: SupplyChainTimeline(timeline: timeline),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Tiba di SDN 1 Purwokerto'), findsOneWidget);
+      expect(find.text('Tiba di SDN 2 Purwokerto'), findsOneWidget);
+    },
+  );
+}
+
+class _CourierTestKitchenRepo extends Fake implements KitchenRepository {
+  _CourierTestKitchenRepo({required this.schools});
+
+  final List<PartnerSchoolItem> schools;
+
+  @override
+  Future<List<PartnerSchoolItem>> fetchPartnerSchools({
+    required String sppgId,
+  }) async => schools;
 }

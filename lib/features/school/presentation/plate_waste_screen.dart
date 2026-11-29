@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -637,7 +638,20 @@ class _EmptyTrayHandoverSectionState
   final TextEditingController _notesController = TextEditingController();
   int _traysSent = 100;
   int _traysReturned = 100;
+  int? _appliedPrefillPortions;
+  bool _userEditedTraysSent = false;
+  bool _userEditedTraysReturned = false;
   bool _submitting = false;
+
+  @override
+  void didUpdateWidget(covariant _EmptyTrayHandoverSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.batch.batchId != widget.batch.batchId) {
+      _appliedPrefillPortions = null;
+      _userEditedTraysSent = false;
+      _userEditedTraysReturned = false;
+    }
+  }
 
   @override
   void dispose() {
@@ -697,6 +711,27 @@ class _EmptyTrayHandoverSectionState
   @override
   Widget build(BuildContext context) {
     final returnsAsync = ref.watch(schoolTrayReturnsProvider);
+    final school = ref.watch(authControllerProvider).school;
+    final deliveredPortions = (school != null &&
+            school.sppgId != null &&
+            school.sppgId!.isNotEmpty)
+        ? ref
+              .watch(
+                schoolDeliveredPortionsProvider((
+                  sppgId: school.sppgId!,
+                  batchId: widget.batch.batchId,
+                  schoolId: school.id,
+                )),
+              )
+              .value
+        : null;
+    if (deliveredPortions != null &&
+        !_userEditedTraysSent &&
+        _appliedPrefillPortions != deliveredPortions) {
+      _traysSent = deliveredPortions;
+      _traysReturned = deliveredPortions;
+      _appliedPrefillPortions = deliveredPortions;
+    }
     final missing = (_traysSent - _traysReturned) > 0
         ? (_traysSent - _traysReturned)
         : 0;
@@ -712,32 +747,34 @@ class _EmptyTrayHandoverSectionState
         ),
         const SizedBox(height: 2),
         Text(
-          'Catat jumlah wadah/ompreng kosong yang dikembalikan ke kurir atau Dapur SPPG.',
+          deliveredPortions != null
+              ? 'Jumlah ompreng awal ($deliveredPortions porsi) diisi otomatis dari catatan Scan Tiba kurir.'
+              : 'Catat jumlah wadah/ompreng kosong yang dikembalikan ke kurir atau Dapur SPPG.',
           style: AppTypography.bodyMedium,
         ),
         const SizedBox(height: AppSpacing.md),
         _TrayCountStepperCard(
           label: 'Ompreng Diterima Sekolah',
           value: _traysSent,
-          onDecrease: () => setState(() {
-            _traysSent = (_traysSent - 5).clamp(1, 5000);
-            if (_traysReturned > _traysSent) {
+          minValue: 1,
+          maxValue: 5000,
+          onChanged: (next) => setState(() {
+            _userEditedTraysSent = true;
+            _traysSent = next.clamp(1, 5000);
+            if (!_userEditedTraysReturned || _traysReturned > _traysSent) {
               _traysReturned = _traysSent;
             }
-          }),
-          onIncrease: () => setState(() {
-            _traysSent = (_traysSent + 5).clamp(1, 5000);
           }),
         ),
         const SizedBox(height: AppSpacing.sm),
         _TrayCountStepperCard(
           label: 'Ompreng Kosong Dikembalikan',
           value: _traysReturned,
-          onDecrease: () => setState(() {
-            _traysReturned = (_traysReturned - 5).clamp(0, 5000);
-          }),
-          onIncrease: () => setState(() {
-            _traysReturned = (_traysReturned + 5).clamp(0, 5000);
+          minValue: 0,
+          maxValue: 5000,
+          onChanged: (next) => setState(() {
+            _userEditedTraysReturned = true;
+            _traysReturned = next.clamp(0, 5000);
           }),
         ),
         if (missing > 0) ...[
@@ -820,18 +857,61 @@ class _EmptyTrayHandoverSectionState
   }
 }
 
-class _TrayCountStepperCard extends StatelessWidget {
+class _TrayCountStepperCard extends StatefulWidget {
   const _TrayCountStepperCard({
     required this.label,
     required this.value,
-    required this.onDecrease,
-    required this.onIncrease,
+    required this.minValue,
+    required this.maxValue,
+    required this.onChanged,
   });
 
   final String label;
   final int value;
-  final VoidCallback onDecrease;
-  final VoidCallback onIncrease;
+  final int minValue;
+  final int maxValue;
+  final ValueChanged<int> onChanged;
+
+  @override
+  State<_TrayCountStepperCard> createState() => _TrayCountStepperCardState();
+}
+
+class _TrayCountStepperCardState extends State<_TrayCountStepperCard> {
+  late final TextEditingController _controller;
+  final FocusNode _focusNode = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: '${widget.value}');
+    _focusNode.addListener(() {
+      if (!_focusNode.hasFocus) {
+        final parsed = int.tryParse(_controller.text.trim()) ?? widget.value;
+        final clamped = parsed.clamp(widget.minValue, widget.maxValue);
+        if (_controller.text != '$clamped') {
+          _controller.text = '$clamped';
+        }
+        if (clamped != widget.value) {
+          widget.onChanged(clamped);
+        }
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _TrayCountStepperCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value && !_focusNode.hasFocus) {
+      _controller.text = '${widget.value}';
+    }
+  }
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -850,18 +930,77 @@ class _TrayCountStepperCard extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(label, style: AppTypography.captionMuted),
-                const SizedBox(height: 2),
-                Text(
-                  '$value ompreng',
-                  style: AppTypography.tabular(AppTypography.titleItem),
+                Text(widget.label, style: AppTypography.captionMuted),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 76,
+                      child: TextField(
+                        controller: _controller,
+                        focusNode: _focusNode,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                        ],
+                        style: AppTypography.tabular(AppTypography.titleItem),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          filled: true,
+                          fillColor: AppColors.surfaceBase,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.sm,
+                            vertical: 6,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(
+                              AppSpacing.radiusTag,
+                            ),
+                            borderSide: const BorderSide(
+                              color: AppColors.borderHairline,
+                            ),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(
+                              AppSpacing.radiusTag,
+                            ),
+                            borderSide: const BorderSide(
+                              color: AppColors.borderHairline,
+                            ),
+                          ),
+                        ),
+                        onChanged: (raw) {
+                          final parsed = int.tryParse(raw.trim());
+                          if (parsed != null) {
+                            widget.onChanged(
+                              parsed.clamp(widget.minValue, widget.maxValue),
+                            );
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.xs),
+                    Flexible(
+                      child: Text(
+                        'ompreng',
+                        style: AppTypography.bodyMedium.copyWith(
+                          color: AppColors.textSecondary,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
           IconButton(
-            tooltip: 'Kurangi 5 ompreng',
-            onPressed: onDecrease,
+            tooltip: 'Kurangi 1 ompreng',
+            onPressed: widget.value <= widget.minValue
+                ? null
+                : () => widget.onChanged(
+                    (widget.value - 1).clamp(widget.minValue, widget.maxValue),
+                  ),
             style: IconButton.styleFrom(
               minimumSize: const Size(
                 AppSpacing.minTouchTarget,
@@ -873,8 +1012,12 @@ class _TrayCountStepperCard extends StatelessWidget {
           ),
           const SizedBox(width: AppSpacing.xs),
           IconButton(
-            tooltip: 'Tambah 5 ompreng',
-            onPressed: onIncrease,
+            tooltip: 'Tambah 1 ompreng',
+            onPressed: widget.value >= widget.maxValue
+                ? null
+                : () => widget.onChanged(
+                    (widget.value + 1).clamp(widget.minValue, widget.maxValue),
+                  ),
             style: IconButton.styleFrom(
               minimumSize: const Size(
                 AppSpacing.minTouchTarget,

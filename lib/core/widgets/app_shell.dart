@@ -232,15 +232,18 @@ class _AppShellState extends ConsumerState<AppShell>
           children: [
             SizedBox(
               width: AppSpacing.drawerWidthTablet,
-              child: _DrawerMenuPanel(
-                destinations: widget.destinations,
-                selectedIndex: widget.navigationShell.currentIndex,
-                roleLabel: widget.roleLabel,
-                showSignOutAction: widget.showSignOutAction,
-                isSigningOut: _isSigningOut,
-                onSelectDestination: (index) =>
-                    _selectBranch(index, closeAfter: false),
-                onSignOutTap: () => _handleSignOut(closeFirst: false),
+              child: ColoredBox(
+                color: AppColors.drawerSurface,
+                child: _DrawerMenuPanel(
+                  destinations: widget.destinations,
+                  selectedIndex: widget.navigationShell.currentIndex,
+                  roleLabel: widget.roleLabel,
+                  showSignOutAction: widget.showSignOutAction,
+                  isSigningOut: _isSigningOut,
+                  onSelectDestination: (index) =>
+                      _selectBranch(index, closeAfter: false),
+                  onSignOutTap: () => _handleSignOut(closeFirst: false),
+                ),
               ),
             ),
             Expanded(

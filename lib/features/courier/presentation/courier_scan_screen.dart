@@ -85,8 +85,97 @@ class _CourierScanScreenState extends ConsumerState<CourierScanScreen> {
         });
       }
     } catch (_) {
-      // Optional list; offline courier scans still succeed without selecting school.
+      // Handled explicitly when arriveAtSchool requires partner school selection.
     }
+  }
+
+  Future<bool> _confirmLoadBatchDialog({
+    required BatchQrPayload payload,
+    required int currentLoadCount,
+    required int maxLoadCount,
+  }) async {
+    final result = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) {
+        return AlertDialog(
+          backgroundColor: AppColors.bgCanvas,
+          title: Text(
+            'Konfirmasi Muat Batch',
+            style: AppTypography.titleSection,
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '${payload.menuName} (${payload.batchCode})',
+                style: AppTypography.titleItem.copyWith(
+                  color: AppColors.primary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Text(
+                'Apakah Anda yakin ingin memuat batch ini ke kendaraan pengantar? Jika tidak sengaja terpindai, pilih Batal.',
+                style: AppTypography.bodyLarge,
+              ),
+              if (maxLoadCount > 0) ...[
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  'Kapasitas pengantaran SPPG: $currentLoadCount dari $maxLoadCount sekolah mitra terdata.',
+                  style: AppTypography.captionMuted,
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Batal'),
+            ),
+            LacakPrimaryButton(
+              label: 'Ya, Muat Sekarang',
+              icon: Icons.local_shipping_rounded,
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+            ),
+          ],
+        );
+      },
+    );
+    return result ?? false;
+  }
+
+  Future<({PartnerSchoolItem school, int portions})?> _showRequiredSchoolDropPicker({
+    required BatchQrPayload payload,
+    required Set<String> droppedSchoolIds,
+    PartnerSchoolItem? initialSchool,
+    required int totalBatchPortions,
+    int? remainingPortions,
+  }) {
+    return showModalBottomSheet<({PartnerSchoolItem school, int portions})>(
+      context: context,
+      isScrollControlled: true,
+      isDismissible: false,
+      enableDrag: false,
+      backgroundColor: AppColors.bgCanvas,
+      constraints: const BoxConstraints(
+        maxWidth: AppSpacing.tabletFormMaxWidth,
+      ),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppSpacing.radiusHero),
+        ),
+      ),
+      builder: (_) => _RequiredSchoolDropSheet(
+        payload: payload,
+        schools: _schools,
+        droppedSchoolIds: droppedSchoolIds,
+        initialSchool: initialSchool,
+        totalBatchPortions: totalBatchPortions,
+        remainingPortions: remainingPortions,
+      ),
+    );
   }
 
   Future<void> _handleDetectedQr(String rawQr) async {
@@ -123,6 +212,186 @@ class _CourierScanScreenState extends ConsumerState<CourierScanScreen> {
       return;
     }
 
+    if (parsed.sppgId != kitchen.id) {
+      if (mounted) {
+        setState(() => _showSpinner = false);
+      }
+      await _showResultSheet(
+        isError: true,
+        title: 'QR Bukan Milik SPPG Ini',
+        message:
+            'QR Segel ini berasal dari Dapur SPPG lain dan tidak dapat dipindai oleh kurir SPPG ini.',
+      );
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+      return;
+    }
+
+    final isOffline = ref.read(isOfflineProvider).value ?? false;
+    final repo = ref.read(traceabilityRepositoryProvider);
+    if (_schools.isEmpty) {
+      await _loadPartnerSchoolsBestEffort();
+    }
+    final existingHandovers = await repo.fetchBatchHandovers(
+      sppgId: kitchen.id,
+      batchId: parsed.batchId,
+      isOffline: isOffline,
+    );
+    if (!mounted) {
+      return;
+    }
+
+    final maxLoadCount = _schools.length;
+    PartnerSchoolItem? targetSchool;
+    int? deliveredPortions;
+    var totalBatchPortions = 0;
+
+    if (_mode == CourierScanMode.loadAtKitchen) {
+      final hasOpenHandover = existingHandovers.any(
+        (h) => h.schoolId == null && h.arrivedAtUtc == null,
+      );
+      if (!hasOpenHandover &&
+          maxLoadCount > 0 &&
+          existingHandovers.length >= maxLoadCount) {
+        setState(() => _showSpinner = false);
+        await _showResultSheet(
+          isError: true,
+          title: 'Batas Scan Muat Tercapai',
+          message:
+              'Batch ini sudah mencapai batas maksimal $maxLoadCount kali muat sesuai jumlah sekolah mitra SPPG.',
+        );
+        if (mounted) {
+          setState(() => _busy = false);
+        }
+        return;
+      }
+
+      setState(() => _showSpinner = false);
+      final confirmed = await _confirmLoadBatchDialog(
+        payload: parsed,
+        currentLoadCount: existingHandovers.length,
+        maxLoadCount: maxLoadCount,
+      );
+      if (!mounted) {
+        return;
+      }
+      if (!confirmed) {
+        setState(() => _busy = false);
+        return;
+      }
+      setState(() => _showSpinner = true);
+    } else {
+      if (_schools.isEmpty) {
+        setState(() => _showSpinner = false);
+        await _showResultSheet(
+          isError: true,
+          title: 'Daftar Sekolah Belum Tersedia',
+          message:
+              'Sekolah tujuan wajib dipilih saat scan tiba. Pastikan koneksi internet aktif atau muat ulang halaman.',
+        );
+        if (mounted) {
+          setState(() => _busy = false);
+        }
+        return;
+      }
+
+      final droppedSchoolIds = existingHandovers
+          .where((h) => h.arrivedAtUtc != null && h.schoolId != null)
+          .map((h) => h.schoolId!)
+          .toSet();
+
+      final remainingSchools = _schools
+          .where((s) => !droppedSchoolIds.contains(s.id))
+          .toList(growable: false);
+      if (remainingSchools.isEmpty) {
+        setState(() => _showSpinner = false);
+        await _showResultSheet(
+          isError: true,
+          title: 'Semua Sekolah Sudah Diantar',
+          message:
+              'Seluruh sekolah mitra (${_schools.length} sekolah) untuk batch ${parsed.batchCode} sudah tercatat selesai diantar.',
+        );
+        if (mounted) {
+          setState(() => _busy = false);
+        }
+        return;
+      }
+
+      try {
+        final recentBatches = await repo.fetchRecentKitchenBatches(
+          kitchen: kitchen,
+          days: 7,
+        );
+        for (final b in recentBatches) {
+          if (b.id == parsed.batchId && b.portionCount > 0) {
+            totalBatchPortions = b.portionCount;
+            break;
+          }
+        }
+      } catch (_) {
+        // Fallback to 0 when batch metadata is unavailable offline.
+      }
+      if (!mounted) {
+        return;
+      }
+
+      final allocatedPortions = existingHandovers
+          .where(
+            (h) =>
+                h.arrivedAtUtc != null &&
+                h.schoolId != null &&
+                h.deliveredPortions != null,
+          )
+          .fold<int>(0, (sum, h) => sum + h.deliveredPortions!);
+      final remainingPortions = totalBatchPortions > 0
+          ? (totalBatchPortions - allocatedPortions).clamp(
+              0,
+              totalBatchPortions,
+            )
+          : null;
+
+      if (remainingPortions != null && remainingPortions <= 0) {
+        setState(() => _showSpinner = false);
+        await _showResultSheet(
+          isError: true,
+          title: 'Sisa Porsi Habis',
+          message:
+              'Seluruh $totalBatchPortions porsi dari batch ${parsed.batchCode} sudah habis didistribusikan ke sekolah sebelumnya.',
+        );
+        if (mounted) {
+          setState(() => _busy = false);
+        }
+        return;
+      }
+
+      final preselected = _selectedSchool;
+      if (preselected != null && droppedSchoolIds.contains(preselected.id)) {
+        setState(() => _selectedSchool = null);
+      }
+      setState(() => _showSpinner = false);
+      final dropSelection = await _showRequiredSchoolDropPicker(
+        payload: parsed,
+        droppedSchoolIds: droppedSchoolIds,
+        initialSchool: preselected,
+        totalBatchPortions: totalBatchPortions,
+        remainingPortions: remainingPortions,
+      );
+      if (!mounted) {
+        return;
+      }
+      if (dropSelection == null) {
+        setState(() => _busy = false);
+        return;
+      }
+      targetSchool = dropSelection.school;
+      deliveredPortions = dropSelection.portions;
+      setState(() {
+        _selectedSchool = targetSchool;
+        _showSpinner = true;
+      });
+    }
+
     double? lat;
     double? lng;
     if (_includeGps) {
@@ -133,30 +402,31 @@ class _CourierScanScreenState extends ConsumerState<CourierScanScreen> {
       }
     }
 
-    final isOffline = ref.read(isOfflineProvider).value ?? false;
     try {
-      final recorded = await ref
-          .read(traceabilityRepositoryProvider)
-          .recordCourierScan(
-            kitchen: kitchen,
-            actor: actor,
-            qrPayload: parsed,
-            mode: _mode,
-            isOffline: isOffline,
-            schoolId: _mode == CourierScanMode.arriveAtSchool
-                ? _selectedSchool?.id
-                : null,
-            schoolName: _mode == CourierScanMode.arriveAtSchool
-                ? _selectedSchool?.name
-                : null,
-            lat: lat,
-            lng: lng,
-          );
+      final recorded = await repo.recordCourierScan(
+        kitchen: kitchen,
+        actor: actor,
+        qrPayload: parsed,
+        mode: _mode,
+        isOffline: isOffline,
+        schoolId: targetSchool?.id,
+        schoolName: targetSchool?.name,
+        lat: lat,
+        lng: lng,
+        maxSchoolsCount: maxLoadCount > 0 ? maxLoadCount : null,
+        deliveredPortions: deliveredPortions,
+        totalBatchPortions: totalBatchPortions > 0 ? totalBatchPortions : null,
+      );
       invalidateTraceabilityProviders(ref);
       if (!mounted) {
         return;
       }
-      setState(() => _showSpinner = false);
+      setState(() {
+        _showSpinner = false;
+        if (_mode == CourierScanMode.arriveAtSchool) {
+          _selectedSchool = null;
+        }
+      });
       final transitMin = recorded.transitDurationMinutes;
       final timestampText = _mode == CourierScanMode.loadAtKitchen
           ? formatWibDateTime(recorded.effectiveDepartedAtUtc)
@@ -164,6 +434,9 @@ class _CourierScanScreenState extends ConsumerState<CourierScanScreen> {
 
       final details = <String>[
         'Batch: ${parsed.menuName} (${parsed.batchCode})',
+        if (targetSchool != null) 'Sekolah tujuan: ${targetSchool.name}',
+        if (deliveredPortions != null)
+          'Jumlah diberikan: $deliveredPortions porsi',
         'Waktu terkunci: $timestampText',
         if (_mode == CourierScanMode.arriveAtSchool && transitMin != null)
           'Durasi transit jalan: ${formatDurationMinutes(transitMin)}',
@@ -207,6 +480,7 @@ class _CourierScanScreenState extends ConsumerState<CourierScanScreen> {
   }) {
     return showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: AppColors.bgCanvas,
       constraints: const BoxConstraints(
         maxWidth: AppSpacing.tabletFormMaxWidth,
@@ -218,7 +492,7 @@ class _CourierScanScreenState extends ConsumerState<CourierScanScreen> {
       ),
       builder: (sheetContext) {
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(AppSpacing.xl),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -419,7 +693,7 @@ class _CourierScanScreenState extends ConsumerState<CourierScanScreen> {
                             initialValue: _selectedSchool?.id,
                             isExpanded: true,
                             decoration: const InputDecoration(
-                              hintText: 'Sekolah tujuan (opsional)',
+                              hintText: 'Pilih sekolah tujuan (Wajib)',
                               contentPadding: EdgeInsets.symmetric(
                                 horizontal: AppSpacing.md,
                                 vertical: 10,
@@ -588,6 +862,243 @@ class _ManualCourierQrDialogState extends State<_ManualCourierQrDialog> {
               Navigator.of(context).pop(_controller.text.trim()),
         ),
       ],
+    );
+  }
+}
+
+class _RequiredSchoolDropSheet extends StatefulWidget {
+  const _RequiredSchoolDropSheet({
+    required this.payload,
+    required this.schools,
+    required this.droppedSchoolIds,
+    required this.totalBatchPortions,
+    this.initialSchool,
+    this.remainingPortions,
+  });
+
+  final BatchQrPayload payload;
+  final List<PartnerSchoolItem> schools;
+  final Set<String> droppedSchoolIds;
+  final PartnerSchoolItem? initialSchool;
+  final int totalBatchPortions;
+  final int? remainingPortions;
+
+  @override
+  State<_RequiredSchoolDropSheet> createState() =>
+      _RequiredSchoolDropSheetState();
+}
+
+class _RequiredSchoolDropSheetState extends State<_RequiredSchoolDropSheet> {
+  final TextEditingController _portionsController = TextEditingController();
+  PartnerSchoolItem? _candidate;
+  String? _inlineError;
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialSchool;
+    if (initial != null && !widget.droppedSchoolIds.contains(initial.id)) {
+      _candidate = initial;
+    }
+  }
+
+  @override
+  void dispose() {
+    _portionsController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final remaining = widget.remainingPortions;
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.xl,
+          AppSpacing.lg,
+          AppSpacing.xl,
+          AppSpacing.xl + bottomInset,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Pilih Sekolah Tujuan Drop',
+              style: AppTypography.titleSection,
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              '${widget.payload.menuName} (${widget.payload.batchCode}) - Pilih sekolah dan masukkan jumlah porsi yang diberikan.',
+              style: AppTypography.captionMuted,
+            ),
+            if (remaining != null) ...[
+              const SizedBox(height: AppSpacing.sm),
+              LacakStatusBanner(
+                level: LacakStatusLevel.safe,
+                title: 'Sisa Porsi Tersedia: $remaining Porsi',
+                description:
+                    'Dari total produksi ${widget.totalBatchPortions} porsi di dapur.',
+              ),
+            ],
+            const SizedBox(height: AppSpacing.md),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 220),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: widget.schools.length,
+                separatorBuilder: (_, _) => const Divider(height: 1),
+                itemBuilder: (_, index) {
+                  final school = widget.schools[index];
+                  final isDropped = widget.droppedSchoolIds.contains(school.id);
+                  final isSelected = _candidate?.id == school.id;
+                  return InkWell(
+                    onTap: isDropped
+                        ? null
+                        : () => setState(() {
+                            _candidate = school;
+                            _inlineError = null;
+                          }),
+                    borderRadius: BorderRadius.circular(
+                      AppSpacing.radiusControl,
+                    ),
+                    child: Container(
+                      constraints: const BoxConstraints(
+                        minHeight: AppSpacing.selectionRowMinHeight,
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.sm,
+                        vertical: AppSpacing.sm,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isSelected
+                            ? AppColors.primaryTint
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(
+                          AppSpacing.radiusControl,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            isDropped
+                                ? Icons.check_circle_rounded
+                                : isSelected
+                                ? Icons.radio_button_checked_rounded
+                                : Icons.radio_button_unchecked_rounded,
+                            size: 22,
+                            color: isDropped
+                                ? AppColors.textMuted
+                                : isSelected
+                                ? AppColors.primary
+                                : AppColors.textSecondary,
+                          ),
+                          const SizedBox(width: AppSpacing.md),
+                          Expanded(
+                            child: Text(
+                              school.name,
+                              style: AppTypography.titleItem.copyWith(
+                                color: isDropped
+                                    ? AppColors.textMuted
+                                    : AppColors.textPrimary,
+                                decoration: isDropped
+                                    ? TextDecoration.lineThrough
+                                    : null,
+                              ),
+                            ),
+                          ),
+                          if (isDropped)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: AppSpacing.sm,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.surfaceSoft,
+                                borderRadius: BorderRadius.circular(
+                                  AppSpacing.radiusTag,
+                                ),
+                              ),
+                              child: Text(
+                                'Sudah Diantar',
+                                style: AppTypography.captionLegal.copyWith(
+                                  color: AppColors.textMuted,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            LacakTextField(
+              label: 'Jumlah Porsi Diberikan ke Sekolah Ini',
+              controller: _portionsController,
+              hintText: remaining != null
+                  ? 'Maksimal $remaining porsi'
+                  : 'Contoh: 60',
+              keyboardType: TextInputType.number,
+              inputFormatters: [
+                FilteringTextInputFormatter.digitsOnly,
+              ],
+              onChanged: (_) {
+                if (_inlineError != null) {
+                  setState(() => _inlineError = null);
+                }
+              },
+            ),
+            if (_inlineError != null) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                _inlineError!,
+                style: AppTypography.captionMuted.copyWith(
+                  color: AppColors.dangerFg,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            const SizedBox(height: AppSpacing.lg),
+            LacakPrimaryButton(
+              label: 'Konfirmasi Tiba di Sekolah',
+              icon: Icons.verified_rounded,
+              onPressed: _candidate == null
+                  ? null
+                  : () {
+                      final qty = int.tryParse(
+                        _portionsController.text.trim(),
+                      );
+                      if (qty == null || qty <= 0) {
+                        setState(() {
+                          _inlineError =
+                              'Masukkan jumlah porsi yang diberikan (angka > 0).';
+                        });
+                        return;
+                      }
+                      if (remaining != null && qty > remaining) {
+                        setState(() {
+                          _inlineError =
+                              'Jumlah melebihi sisa porsi tersedia ($remaining porsi).';
+                        });
+                        return;
+                      }
+                      Navigator.of(
+                        context,
+                      ).pop((school: _candidate!, portions: qty));
+                    },
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            LacakSecondaryButton(
+              label: 'Batal',
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

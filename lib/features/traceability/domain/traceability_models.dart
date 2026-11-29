@@ -264,6 +264,7 @@ class TransitHandoverItem {
     this.loadLng,
     this.arriveLat,
     this.arriveLng,
+    this.deliveredPortions,
     this.isPendingSync = false,
   });
 
@@ -287,6 +288,7 @@ class TransitHandoverItem {
   final double? loadLng;
   final double? arriveLat;
   final double? arriveLng;
+  final int? deliveredPortions;
   final DateTime createdAtUtc;
   final bool isPendingSync;
 
@@ -336,6 +338,7 @@ class TransitHandoverItem {
       if (loadLng != null) 'load_lng': loadLng,
       if (arriveLat != null) 'arrive_lat': arriveLat,
       if (arriveLng != null) 'arrive_lng': arriveLng,
+      if (deliveredPortions != null) 'delivered_portions': deliveredPortions,
       'created_at': createdAtUtc.toUtc().toIso8601String(),
     };
   }
@@ -400,6 +403,7 @@ class TransitHandoverItem {
       loadLng: (map['load_lng'] as num?)?.toDouble(),
       arriveLat: (map['arrive_lat'] as num?)?.toDouble(),
       arriveLng: (map['arrive_lng'] as num?)?.toDouble(),
+      deliveredPortions: (map['delivered_portions'] as num?)?.toInt(),
       createdAtUtc: createdAt,
       isPendingSync: isPendingSync,
     );
@@ -431,17 +435,57 @@ class SupplyChainTimelineData {
     required this.batchId,
     required this.sealedAtUtc,
     this.handover,
+    this.handovers = const [],
     this.schoolScannedAtUtc,
+    this.schoolScansBySchoolId = const {},
   });
 
   final String batchId;
   final DateTime sealedAtUtc;
   final TransitHandoverItem? handover;
+  final List<TransitHandoverItem> handovers;
   final DateTime? schoolScannedAtUtc;
+  final Map<String, DateTime> schoolScansBySchoolId;
 
-  DateTime? get loadedAtUtc => handover?.effectiveDepartedAtUtc;
+  List<TransitHandoverItem> get effectiveHandovers {
+    if (handovers.isNotEmpty) {
+      return handovers;
+    }
+    if (handover != null) {
+      return [handover!];
+    }
+    return const [];
+  }
+
+  List<TransitHandoverItem> get arrivedHandovers {
+    final arrived = effectiveHandovers
+        .where((h) => h.arrivedAtUtc != null)
+        .toList()
+      ..sort((a, b) => a.arrivedAtUtc!.compareTo(b.arrivedAtUtc!));
+    return arrived;
+  }
+
+  DateTime? get loadedAtUtc {
+    final list = effectiveHandovers;
+    if (list.isNotEmpty) {
+      final earliest = list
+          .map((h) => h.effectiveDepartedAtUtc)
+          .reduce((a, b) => a.isBefore(b) ? a : b);
+      return earliest;
+    }
+    return handover?.effectiveDepartedAtUtc;
+  }
 
   DateTime? get arrivedAtUtc => handover?.arrivedAtUtc;
+
+  int? transitMinutesFor(TransitHandoverItem item) {
+    final loaded = loadedAtUtc ?? item.effectiveDepartedAtUtc;
+    final arrived = item.arrivedAtUtc;
+    if (arrived == null) {
+      return null;
+    }
+    return arrived.toUtc().difference(loaded.toUtc()).inMinutes.clamp(0, 1440);
+  }
 
   int? get kitchenWaitMinutes {
     final loaded = loadedAtUtc;
@@ -483,8 +527,12 @@ class SupplyChainTimelineData {
   bool get hasKitchenDelay =>
       kitchenWaitMinutes != null && kitchenWaitMinutes! >= 45;
 
-  bool get hasRoadDelay =>
-      courierTransitMinutes != null && courierTransitMinutes! >= 60;
+  bool get hasRoadDelay {
+    if (arrivedHandovers.any((h) => (transitMinutesFor(h) ?? 0) >= 60)) {
+      return true;
+    }
+    return courierTransitMinutes != null && courierTransitMinutes! >= 60;
+  }
 }
 
 @immutable

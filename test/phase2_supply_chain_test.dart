@@ -449,6 +449,9 @@ void main() {
 
       triggerDetect(batch.qrPayloadJson);
       await tester.pumpAndSettle();
+      expect(find.text('Konfirmasi Muat Batch'), findsOneWidget);
+      await tester.tap(find.text('Ya, Muat Sekarang'));
+      await tester.pumpAndSettle();
 
       expect(find.text('Muat Batch Berhasil Dicatat'), findsOneWidget);
 

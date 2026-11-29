@@ -40,6 +40,12 @@ abstract class TraceabilityRepository {
     required KitchenProfile kitchen,
   });
 
+  Future<List<TransitHandoverItem>> fetchBatchHandovers({
+    required String sppgId,
+    required String batchId,
+    bool isOffline = false,
+  });
+
   Future<TransitHandoverItem> recordCourierScan({
     required KitchenProfile kitchen,
     required UserProfile actor,
@@ -51,6 +57,9 @@ abstract class TraceabilityRepository {
     double? lat,
     double? lng,
     String? notes,
+    int? maxSchoolsCount,
+    int? deliveredPortions,
+    int? totalBatchPortions,
   });
 
   Future<SupplyChainTimelineData> fetchSupplyChainTimeline({
@@ -490,7 +499,8 @@ class SupabaseTraceabilityRepository implements TraceabilityRepository {
       list.sort((a, b) => b.createdAtUtc.compareTo(a.createdAtUtc));
     }
 
-    // Include one delivery tile per multi-school handover (or one ready tile if none loaded yet).
+    // Include one delivery tile per multi-school handover (or one ready tile if none loaded yet),
+    // and keep a continuing in_transit leg whenever partial portions remain on the truck.
     final seenBatchIds = <String>{};
     final result = <CourierBatchDeliveryItem>[];
     for (final batch in batches) {
@@ -511,6 +521,46 @@ class SupabaseTraceabilityRepository implements TraceabilityRepository {
               handover: h,
             ),
           );
+        }
+        final hasOpenTransit = batchHandovers.any(
+          (h) => h.arrivedAtUtc == null,
+        );
+        final arrivedDrops = batchHandovers
+            .where((h) => h.arrivedAtUtc != null)
+            .toList(growable: false);
+        final allHavePortions =
+            arrivedDrops.isNotEmpty &&
+            arrivedDrops.every((h) => h.deliveredPortions != null);
+        if (!hasOpenTransit && allHavePortions && batch.portionCount > 0) {
+          final allocated = arrivedDrops.fold<int>(
+            0,
+            (sum, h) => sum + h.deliveredPortions!,
+          );
+          final remaining = batch.portionCount - allocated;
+          if (remaining > 0) {
+            final template = arrivedDrops.first;
+            result.add(
+              CourierBatchDeliveryItem(
+                batch: batch,
+                handover: TransitHandoverItem(
+                  id: '${template.id}-remaining',
+                  batchId: batch.id,
+                  batchCode: batch.batchCode,
+                  menuName: batch.menuName,
+                  sppgId: kitchen.id,
+                  courierUserId: template.courierUserId,
+                  courierName: template.courierName,
+                  loadedAtUtc: template.loadedAtUtc,
+                  departedAtUtc: template.departedAtUtc,
+                  status: TransitHandoverDbStatus.inTransit,
+                  loadLat: template.loadLat,
+                  loadLng: template.loadLng,
+                  deliveredPortions: remaining,
+                  createdAtUtc: template.createdAtUtc,
+                ),
+              ),
+            );
+          }
         }
       }
     }
@@ -641,30 +691,15 @@ class SupabaseTraceabilityRepository implements TraceabilityRepository {
   }
 
   @override
-  Future<TransitHandoverItem> recordCourierScan({
-    required KitchenProfile kitchen,
-    required UserProfile actor,
-    required BatchQrPayload qrPayload,
-    required CourierScanMode mode,
-    required bool isOffline,
-    String? schoolId,
-    String? schoolName,
-    double? lat,
-    double? lng,
-    String? notes,
+  Future<List<TransitHandoverItem>> fetchBatchHandovers({
+    required String sppgId,
+    required String batchId,
+    bool isOffline = false,
   }) async {
-    if (qrPayload.sppgId != kitchen.id) {
-      throw const FormatException(
-        'QR Segel ini berasal dari Dapur SPPG lain dan tidak dapat dipindai oleh kurir SPPG ini.',
-      );
-    }
-
-    await _verifyCourierQrSignature(kitchen: kitchen, qrPayload: qrPayload);
-
     final existingById = <String, TransitHandoverItem>{};
     final existingList = await _database.getTraceabilityDrafts(
       recordType: 'transit_handover',
-      batchId: qrPayload.batchId,
+      batchId: batchId,
     );
     for (final row in existingList) {
       final decoded = _decodeMap(row.payloadJson);
@@ -682,8 +717,8 @@ class SupabaseTraceabilityRepository implements TraceabilityRepository {
       try {
         final rows = await _selectTransitHandovers(
           client: _client,
-          sppgId: kitchen.id,
-          batchId: qrPayload.batchId,
+          sppgId: sppgId,
+          batchId: batchId,
         );
         for (final row in rows) {
           final remote = TransitHandoverItem.fromMap(row);
@@ -699,8 +734,40 @@ class SupabaseTraceabilityRepository implements TraceabilityRepository {
       }
     }
 
-    final existingHandovers = existingById.values.toList()
+    final list = existingById.values.toList()
       ..sort((a, b) => a.createdAtUtc.compareTo(b.createdAtUtc));
+    return list;
+  }
+
+  @override
+  Future<TransitHandoverItem> recordCourierScan({
+    required KitchenProfile kitchen,
+    required UserProfile actor,
+    required BatchQrPayload qrPayload,
+    required CourierScanMode mode,
+    required bool isOffline,
+    String? schoolId,
+    String? schoolName,
+    double? lat,
+    double? lng,
+    String? notes,
+    int? maxSchoolsCount,
+    int? deliveredPortions,
+    int? totalBatchPortions,
+  }) async {
+    if (qrPayload.sppgId != kitchen.id) {
+      throw const FormatException(
+        'QR Segel ini berasal dari Dapur SPPG lain dan tidak dapat dipindai oleh kurir SPPG ini.',
+      );
+    }
+
+    await _verifyCourierQrSignature(kitchen: kitchen, qrPayload: qrPayload);
+
+    final existingHandovers = await fetchBatchHandovers(
+      sppgId: kitchen.id,
+      batchId: qrPayload.batchId,
+      isOffline: isOffline,
+    );
 
     final nowUtc = DateTime.now().toUtc();
     final cleanSchoolId = schoolId?.trim().isEmpty == true
@@ -725,14 +792,57 @@ class SupabaseTraceabilityRepository implements TraceabilityRepository {
           break;
         }
       }
+      if (targetExisting == null &&
+          maxSchoolsCount != null &&
+          maxSchoolsCount > 0 &&
+          existingHandovers.length >= maxSchoolsCount) {
+        throw FormatException(
+          'Batas scan muat untuk batch ini sudah tercapai (maksimal $maxSchoolsCount kali sesuai jumlah sekolah mitra SPPG).',
+        );
+      }
     } else {
-      // 1. Update same school handover if courier scans again at the same school.
-      if (cleanSchoolId != null) {
-        for (final h in existingHandovers) {
-          if (h.schoolId == cleanSchoolId) {
-            targetExisting = h;
-            break;
+      if (cleanSchoolId == null) {
+        throw const FormatException(
+          'Sekolah tujuan wajib dipilih sebelum mencatat kedatangan.',
+        );
+      }
+      // Reject duplicate arrival scan for a school already marked arrived on this batch.
+      for (final h in existingHandovers) {
+        if (h.schoolId == cleanSchoolId && h.arrivedAtUtc != null) {
+          throw FormatException(
+            'Pengantaran ke ${cleanSchoolName ?? 'sekolah ini'} untuk batch ini sudah selesai dicatat.',
+          );
+        }
+      }
+      if (deliveredPortions != null) {
+        if (deliveredPortions <= 0) {
+          throw const FormatException(
+            'Jumlah porsi yang diberikan harus lebih dari 0.',
+          );
+        }
+        if (totalBatchPortions != null && totalBatchPortions > 0) {
+          final allocatedElsewhere = existingHandovers
+              .where(
+                (h) =>
+                    h.arrivedAtUtc != null &&
+                    h.schoolId != cleanSchoolId &&
+                    h.deliveredPortions != null,
+              )
+              .fold<int>(0, (sum, h) => sum + h.deliveredPortions!);
+          final remainingPortions = (totalBatchPortions - allocatedElsewhere)
+              .clamp(0, totalBatchPortions);
+          if (deliveredPortions > remainingPortions) {
+            throw FormatException(
+              'Jumlah porsi ($deliveredPortions) melebihi sisa porsi tersedia ($remainingPortions porsi).',
+            );
           }
+        }
+      }
+      // 1. Update same school open handover if any.
+      for (final h in existingHandovers) {
+        if (h.schoolId == cleanSchoolId) {
+          targetExisting = h;
+          break;
         }
       }
       // 2. Otherwise claim the open load handover (first school arrival).
@@ -812,6 +922,7 @@ class SupabaseTraceabilityRepository implements TraceabilityRepository {
         loadLng: sourceForLoad?.loadLng,
         arriveLat: lat ?? targetExisting?.arriveLat,
         arriveLng: lng ?? targetExisting?.arriveLng,
+        deliveredPortions: deliveredPortions ?? targetExisting?.deliveredPortions,
         createdAtUtc: targetExisting?.createdAtUtc ?? nowUtc,
         isPendingSync: true,
       );
@@ -889,7 +1000,8 @@ class SupabaseTraceabilityRepository implements TraceabilityRepository {
           ..remove('load_lat')
           ..remove('load_lng')
           ..remove('arrive_lat')
-          ..remove('arrive_lng');
+          ..remove('arrive_lng')
+          ..remove('delivered_portions');
         try {
           await client
               .from('transit_handovers')
@@ -954,9 +1066,10 @@ class SupabaseTraceabilityRepository implements TraceabilityRepository {
       }
     }
 
-    TransitHandoverItem? handover;
     final candidates = byId.values.toList()
-      ..sort((a, b) => b.createdAtUtc.compareTo(a.createdAtUtc));
+      ..sort((a, b) => a.createdAtUtc.compareTo(b.createdAtUtc));
+
+    TransitHandoverItem? handover;
     if (candidates.isNotEmpty) {
       if (schoolId != null && schoolId.isNotEmpty) {
         for (final item in candidates) {
@@ -972,22 +1085,36 @@ class SupabaseTraceabilityRepository implements TraceabilityRepository {
       );
     }
 
+    final scopedHandovers = (schoolId != null && schoolId.isNotEmpty)
+        ? (handover != null ? [handover] : const <TransitHandoverItem>[])
+        : candidates;
+
     var resolvedSchoolScan = schoolScannedAtUtc;
-    if (resolvedSchoolScan == null && client != null) {
+    final schoolScansBySchoolId = <String, DateTime>{};
+    if (client != null) {
       try {
         final inspectionRows = List<Map<String, dynamic>>.from(
           await client
                   .from('school_inspections')
-                  .select('scanned_at')
+                  .select('school_id, scanned_at')
                   .eq('batch_id', batchId)
                   .order('scanned_at', ascending: true)
-                  .limit(1)
+                  .limit(50)
               as List,
         );
-        if (inspectionRows.isNotEmpty) {
-          resolvedSchoolScan = DateTime.tryParse(
-            '${inspectionRows.first['scanned_at'] ?? ''}',
+        for (final row in inspectionRows) {
+          final rowSchoolId = row['school_id'] as String?;
+          final scanned = DateTime.tryParse(
+            '${row['scanned_at'] ?? ''}',
           )?.toUtc();
+          if (rowSchoolId != null && rowSchoolId.isNotEmpty && scanned != null) {
+            schoolScansBySchoolId.putIfAbsent(rowSchoolId, () => scanned);
+          }
+          if (resolvedSchoolScan == null && scanned != null) {
+            if (schoolId == null || schoolId.isEmpty || rowSchoolId == schoolId) {
+              resolvedSchoolScan = scanned;
+            }
+          }
         }
       } catch (_) {
         // Optional lookup.
@@ -998,7 +1125,9 @@ class SupabaseTraceabilityRepository implements TraceabilityRepository {
       batchId: batchId,
       sealedAtUtc: sealedAtUtc.toUtc(),
       handover: handover,
+      handovers: scopedHandovers,
       schoolScannedAtUtc: resolvedSchoolScan?.toUtc(),
+      schoolScansBySchoolId: schoolScansBySchoolId,
     );
   }
 

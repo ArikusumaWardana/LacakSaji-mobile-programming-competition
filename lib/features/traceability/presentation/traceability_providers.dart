@@ -86,6 +86,27 @@ final batchSupplyChainTimelineProvider = FutureProvider.autoDispose.family<
       );
 });
 
+final schoolDeliveredPortionsProvider = FutureProvider.autoDispose.family<
+  int?,
+  ({String sppgId, String batchId, String schoolId})
+>((ref, arg) async {
+  if (arg.sppgId.isEmpty || arg.batchId.isEmpty || arg.schoolId.isEmpty) {
+    return null;
+  }
+  final handovers = await ref
+      .watch(traceabilityRepositoryProvider)
+      .fetchBatchHandovers(sppgId: arg.sppgId, batchId: arg.batchId);
+  for (final h in handovers) {
+    if (h.schoolId == arg.schoolId &&
+        h.arrivedAtUtc != null &&
+        h.deliveredPortions != null &&
+        h.deliveredPortions! > 0) {
+      return h.deliveredPortions;
+    }
+  }
+  return null;
+});
+
 final schoolTrayReturnsProvider =
     FutureProvider.autoDispose<List<TrayReturnLogItem>>((ref) async {
       final school = ref.watch(authControllerProvider).school;
@@ -114,6 +135,7 @@ void invalidateTraceabilityProviders(WidgetRef ref) {
   ref.invalidate(recentKitchenBatchesForLogProvider);
   ref.invalidate(courierDeliveriesProvider);
   ref.invalidate(batchSupplyChainTimelineProvider);
+  ref.invalidate(schoolDeliveredPortionsProvider);
   ref.invalidate(schoolTrayReturnsProvider);
   ref.invalidate(kitchenTrayReturnsProvider);
 }

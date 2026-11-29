@@ -14,6 +14,7 @@ import 'package:lacak_saji/core/database/app_database.dart';
 import 'package:lacak_saji/core/database/database_provider.dart';
 import 'package:lacak_saji/core/network/bmkg_weather_service.dart';
 import 'package:lacak_saji/core/network/connectivity_provider.dart';
+import 'package:lacak_saji/core/theme/app_colors.dart';
 import 'package:lacak_saji/core/theme/app_theme.dart';
 import 'package:lacak_saji/core/theme/text_scale_provider.dart';
 import 'package:lacak_saji/core/widgets/editorial_widgets.dart';
@@ -530,6 +531,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text(entry.$2), findsOneWidget);
         expect(find.text(entry.$3), findsOneWidget);
+        final sidebarSurface = find.byWidgetPredicate(
+          (w) => w is ColoredBox && w.color == AppColors.drawerSurface,
+        );
+        expect(sidebarSurface, findsWidgets);
       }
     },
   );
