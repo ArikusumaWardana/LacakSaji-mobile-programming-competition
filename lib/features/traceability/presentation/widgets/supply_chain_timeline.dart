@@ -116,9 +116,13 @@ class SupplyChainTimeline extends StatelessWidget {
                     final dropDelayed =
                         dropTransit != null && dropTransit >= 60;
                     final hasMore = i < arrivedList.length - 1;
-                    final titleText =
-                        (drop.schoolName != null &&
-                            drop.schoolName!.trim().isNotEmpty)
+                    final isReturnedToKitchen =
+                        drop.status == TransitHandoverDbStatus.handedOver &&
+                        drop.schoolId == null;
+                    final titleText = isReturnedToKitchen
+                        ? 'Dikembalikan ke Dapur SPPG'
+                        : (drop.schoolName != null &&
+                              drop.schoolName!.trim().isNotEmpty)
                         ? 'Tiba di ${drop.schoolName!.trim()}'
                         : 'Tiba di Sekolah';
 

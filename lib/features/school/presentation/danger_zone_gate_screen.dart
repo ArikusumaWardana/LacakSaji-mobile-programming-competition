@@ -14,6 +14,7 @@ import '../../../core/widgets/lacak_buttons.dart';
 import '../../../core/widgets/lacak_feedback_states.dart';
 import '../../../core/widgets/lacak_status_badge.dart';
 import '../../../core/widgets/lacak_text_field.dart';
+import '../../alerts/data/cluster_alert_repository.dart';
 import '../../allergens/domain/allergen_models.dart';
 import '../../allergens/presentation/allergen_providers.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -45,6 +46,7 @@ class _DangerZoneGateScreenState extends ConsumerState<DangerZoneGateScreen> {
   bool _readingBle = false;
   String? _tempError;
   bool _savingStop = false;
+  String? _shownAnomalyDialogAlertId;
 
   @override
   void initState() {
@@ -273,6 +275,58 @@ class _DangerZoneGateScreenState extends ConsumerState<DangerZoneGateScreen> {
       );
     }
 
+    final activeBatchAlert = ref
+        .watch(
+          batchActiveAlertProvider((
+            sppgId: ctx.payload.sppgId,
+            batchId: ctx.payload.batchId,
+          )),
+        )
+        .value;
+    if (activeBatchAlert != null &&
+        _shownAnomalyDialogAlertId != activeBatchAlert.id) {
+      _shownAnomalyDialogAlertId = activeBatchAlert.id;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+        showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            backgroundColor: AppColors.bgCanvas,
+            title: Row(
+              children: [
+                const Icon(
+                  Icons.dangerous_rounded,
+                  color: AppColors.emergencyBg,
+                  size: 26,
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: Text(
+                    'Batch Dilaporkan Anomali',
+                    style: AppTypography.titleSection.copyWith(
+                      color: AppColors.dangerFg,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            content: Text(
+              '${activeBatchAlert.reporterSchoolName} melaporkan anomali pada batch ${ctx.payload.batchCode} (${activeBatchAlert.stage.title}).\n\nCatatan: ${activeBatchAlert.notes ?? 'Tidak ada catatan tambahan.'}\n\nJANGAN BAGIKAN makanan ini ke siswa. Tahan distribusi dan hubungi Dapur SPPG atau Puskesmas.',
+              style: AppTypography.bodyLarge,
+            ),
+            actions: [
+              LacakDangerButton(
+                label: 'Saya Mengerti, Tahan Distribusi',
+                onPressed: () => Navigator.of(dialogContext).pop(),
+              ),
+            ],
+          ),
+        );
+      });
+    }
+
     final status = ctx.dangerEvaluation.status;
     final isRed = status == DangerZoneStatus.red;
     final isYellow = status == DangerZoneStatus.yellow;
@@ -356,6 +410,23 @@ class _DangerZoneGateScreenState extends ConsumerState<DangerZoneGateScreen> {
                           ),
                         ),
                       ),
+                      if (activeBatchAlert != null)
+                        Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            horizontalPad,
+                            AppSpacing.md,
+                            horizontalPad,
+                            0,
+                          ),
+                          child: LacakStatusBanner(
+                            level: LacakStatusLevel.emergency,
+                            icon: Icons.dangerous_rounded,
+                            title:
+                                'PERINGATAN DARURAT: BATCH INI DILAPORKAN ANOMALI',
+                            description:
+                                'Dilaporkan oleh ${activeBatchAlert.reporterSchoolName} (${activeBatchAlert.stage.title}). ${activeBatchAlert.notes ?? ''} JANGAN BAGIKAN makanan ini ke siswa.',
+                          ),
+                        ),
                       if (ctx.dangerEvaluation.hasClockSkew)
                         Padding(
                           padding: EdgeInsets.fromLTRB(

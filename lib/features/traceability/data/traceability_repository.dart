@@ -62,6 +62,13 @@ abstract class TraceabilityRepository {
     int? totalBatchPortions,
   });
 
+  Future<TransitHandoverItem> returnRemainingBatchToKitchen({
+    required KitchenProfile kitchen,
+    required UserProfile actor,
+    required CourierBatchDeliveryItem item,
+    required bool isOffline,
+  });
+
   Future<SupplyChainTimelineData> fetchSupplyChainTimeline({
     required String sppgId,
     required String batchId,
@@ -525,13 +532,21 @@ class SupabaseTraceabilityRepository implements TraceabilityRepository {
         final hasOpenTransit = batchHandovers.any(
           (h) => h.arrivedAtUtc == null,
         );
+        final hasReturnedAll = batchHandovers.any(
+          (h) =>
+              h.status == TransitHandoverDbStatus.handedOver &&
+              h.schoolId == null,
+        );
         final arrivedDrops = batchHandovers
             .where((h) => h.arrivedAtUtc != null)
             .toList(growable: false);
         final allHavePortions =
             arrivedDrops.isNotEmpty &&
             arrivedDrops.every((h) => h.deliveredPortions != null);
-        if (!hasOpenTransit && allHavePortions && batch.portionCount > 0) {
+        if (!hasOpenTransit &&
+            !hasReturnedAll &&
+            allHavePortions &&
+            batch.portionCount > 0) {
           final allocated = arrivedDrops.fold<int>(
             0,
             (sum, h) => sum + h.deliveredPortions!,
@@ -982,6 +997,123 @@ class SupabaseTraceabilityRepository implements TraceabilityRepository {
       loadLng: nextItem.loadLng,
       arriveLat: nextItem.arriveLat,
       arriveLng: nextItem.arriveLng,
+      createdAtUtc: nextItem.createdAtUtc,
+      isPendingSync: !synced,
+    );
+  }
+
+  @override
+  Future<TransitHandoverItem> returnRemainingBatchToKitchen({
+    required KitchenProfile kitchen,
+    required UserProfile actor,
+    required CourierBatchDeliveryItem item,
+    required bool isOffline,
+  }) async {
+    final nowUtc = DateTime.now().toUtc();
+    final batch = item.batch;
+    final existingHandovers = await fetchBatchHandovers(
+      sppgId: kitchen.id,
+      batchId: batch.id,
+      isOffline: isOffline,
+    );
+
+    TransitHandoverItem? openTransit;
+    for (final h in existingHandovers) {
+      if (h.schoolId == null && h.arrivedAtUtc == null) {
+        openTransit = h;
+        break;
+      }
+    }
+    final template = openTransit ?? (existingHandovers.isNotEmpty ? existingHandovers.first : item.handover);
+    final id = openTransit?.id.isNotEmpty == true ? openTransit!.id : _uuid.v4();
+
+    int? returnPortions = item.handover?.deliveredPortions;
+    if (returnPortions == null && batch.portionCount > 0) {
+      final allocated = existingHandovers
+          .where((h) => h.arrivedAtUtc != null && h.deliveredPortions != null)
+          .fold<int>(0, (sum, h) => sum + h.deliveredPortions!);
+      final rem = batch.portionCount - allocated;
+      if (rem > 0) {
+        returnPortions = rem;
+      }
+    }
+
+    final nextItem = TransitHandoverItem(
+      id: id,
+      batchId: batch.id,
+      batchCode: batch.batchCode,
+      menuName: batch.menuName,
+      sppgId: kitchen.id,
+      schoolId: null,
+      schoolName: 'Dikembalikan ke Dapur SPPG',
+      courierUserId: template?.courierUserId ?? actor.id,
+      courierName: template?.courierName ??
+          (actor.fullName.trim().isNotEmpty ? actor.fullName.trim() : 'Kurir SPPG'),
+      loadedAtUtc: template?.loadedAtUtc ?? batch.sealedAtUtc,
+      departedAtUtc: template?.departedAtUtc ?? batch.sealedAtUtc,
+      arrivedAtUtc: nowUtc,
+      handedOverAtUtc: nowUtc,
+      status: TransitHandoverDbStatus.handedOver,
+      handoverNotes: 'Dikembalikan semua ke Dapur SPPG karena laporan anomali batch.',
+      loadLat: template?.loadLat,
+      loadLng: template?.loadLng,
+      deliveredPortions: returnPortions,
+      createdAtUtc: template?.createdAtUtc ?? nowUtc,
+      isPendingSync: true,
+    );
+
+    var synced = false;
+    final client = _client;
+    if (!isOffline && client != null) {
+      synced = await _upsertTransitRemote(client, nextItem.toDbMap());
+    }
+
+    await _database.upsertTraceabilityDraft(
+      LocalTraceabilityDraftsCompanion(
+        id: Value(id),
+        recordType: const Value('transit_handover'),
+        institutionId: Value(kitchen.id),
+        batchId: Value(batch.id),
+        payloadJson: Value(jsonEncode(nextItem.toLocalDraftMap())),
+        isSynced: Value(synced),
+        createdAt: Value(nextItem.createdAtUtc),
+        updatedAt: Value(nowUtc),
+      ),
+    );
+
+    if (!synced) {
+      await _database.enqueueSyncItem(
+        LocalSyncQueueCompanion(
+          entityId: Value(id),
+          operationType: const Value('upsert_transit_handover'),
+          payloadJson: Value(jsonEncode(nextItem.toLocalDraftMap())),
+          localPhotoPathsJson: const Value('[]'),
+          createdAt: Value(nowUtc),
+          updatedAt: Value(nowUtc),
+        ),
+      );
+      await _scheduleSync();
+    }
+
+    return TransitHandoverItem(
+      id: nextItem.id,
+      batchId: nextItem.batchId,
+      batchCode: nextItem.batchCode,
+      menuName: nextItem.menuName,
+      sppgId: nextItem.sppgId,
+      schoolId: nextItem.schoolId,
+      schoolName: nextItem.schoolName,
+      courierUserId: nextItem.courierUserId,
+      courierName: nextItem.courierName,
+      loadedAtUtc: nextItem.loadedAtUtc,
+      departedAtUtc: nextItem.departedAtUtc,
+      arrivedAtUtc: nextItem.arrivedAtUtc,
+      handedOverAtUtc: nextItem.handedOverAtUtc,
+      status: nextItem.status,
+      handoverNotes: nextItem.handoverNotes,
+      loadLat: nextItem.loadLat,
+      loadLng: nextItem.loadLng,
+      deliveredPortions: nextItem.deliveredPortions,
       createdAtUtc: nextItem.createdAtUtc,
       isPendingSync: !synced,
     );

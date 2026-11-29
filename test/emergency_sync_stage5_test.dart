@@ -326,6 +326,11 @@ class _FakeClusterAlertRepository implements ClusterAlertRepository {
   }) async => const [];
 
   @override
+  Future<List<ClusterAlertEvent>> fetchActiveAlertsForSppg({
+    required String sppgId,
+  }) async => const [];
+
+  @override
   Stream<ClusterAlertEvent> watchRealtimeAlerts({
     required String sppgId,
     String? excludeSchoolId,

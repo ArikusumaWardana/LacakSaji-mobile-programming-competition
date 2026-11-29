@@ -134,9 +134,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     );
   }
 
+  String? _activeDemoAction;
+
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authControllerProvider);
+    if (!authState.isBusy && _activeDemoAction != null) {
+      _activeDemoAction = null;
+    }
     final width = MediaQuery.sizeOf(context).width;
     final horizontalPad = AppSpacing.horizontalPadding(width);
     final maxWidth = AppSpacing.maxContentWidth(width);
@@ -331,20 +336,26 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       label: 'Masuk Cepat - Akun Demo',
                       icon: Icons.switch_account_rounded,
                       isLoading:
-                          authState.busyAction == AuthBusyAction.signInDemo,
+                          authState.busyAction == AuthBusyAction.signInDemo &&
+                          _activeDemoAction != 'courier',
                       onPressed: authState.isBusy
                           ? null
-                          : () => _openDemoSheet(),
+                          : () {
+                              setState(() => _activeDemoAction = 'sheet');
+                              _openDemoSheet();
+                            },
                     ),
                     const SizedBox(height: AppSpacing.sm),
                     LacakSecondaryButton(
                       label: 'Masuk Cepat - Kurir Demo',
                       icon: Icons.local_shipping_rounded,
                       isLoading:
-                          authState.busyAction == AuthBusyAction.signInDemo,
+                          authState.busyAction == AuthBusyAction.signInDemo &&
+                          _activeDemoAction == 'courier',
                       onPressed: authState.isBusy
                           ? null
                           : () {
+                              setState(() => _activeDemoAction = 'courier');
                               final courierPreset = kDemoAccounts.firstWhere(
                                 (item) => item.isCourier,
                               );

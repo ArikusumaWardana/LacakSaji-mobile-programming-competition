@@ -27,6 +27,7 @@ import 'package:lacak_saji/features/alerts/domain/cluster_alert_models.dart';
 import 'package:lacak_saji/features/allergens/domain/allergen_models.dart';
 import 'package:lacak_saji/features/auth/domain/auth_models.dart';
 import 'package:lacak_saji/features/auth/presentation/auth_controller.dart';
+import 'package:lacak_saji/features/courier/presentation/courier_dashboard_screen.dart';
 import 'package:lacak_saji/features/courier/presentation/courier_scan_screen.dart';
 import 'package:lacak_saji/features/kitchen/data/kitchen_repository.dart';
 import 'package:lacak_saji/features/kitchen/domain/kitchen_models.dart';
@@ -127,6 +128,17 @@ class _FakeClusterAlertRepo implements ClusterAlertRepository {
     required String sppgId,
     String? currentSchoolId,
   }) async => initialToday;
+
+  @override
+  Future<List<ClusterAlertEvent>> fetchActiveAlertsForSppg({
+    required String sppgId,
+  }) async => initialToday
+      .where(
+        (a) =>
+            a.resolutionStatus == AlertResolutionStatus.active ||
+            a.resolutionStatus == AlertResolutionStatus.confirmedKlb,
+      )
+      .toList(growable: false);
 
   @override
   Future<String?> findSampleLabelForInspection({
@@ -1541,6 +1553,206 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Tiba di SDN 1 Purwokerto'), findsOneWidget);
       expect(find.text('Tiba di SDN 2 Purwokerto'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'School 3 scanning anomaly batch shows emergency alert on G03, and Courier K01 offers Kembalikan Semua for in-transit anomaly batch',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      final ed25519 = Ed25519Service(secureStore: _MemorySecureKeyStore());
+      final pubB64 = await ed25519.getOrCreatePublicKeyB64(sppgId: sppgId);
+      final kitchen = KitchenProfile(
+        id: sppgId,
+        ownerUserId: kitchenAdmin.id,
+        regNumber: 'BGN-PWT-2026-001',
+        inviteCode: 'SPPG-PWT-01',
+        name: 'SPPG Purwokerto Utara',
+        adm4Code: '33.02.26.1001',
+        lat: -7.4201,
+        lng: 109.2314,
+        publicKey: pubB64,
+        isVerified: true,
+      );
+
+      final kitchenRepo = SupabaseKitchenRepository(
+        client: null,
+        database: db,
+        ed25519Service: ed25519,
+      );
+      final batchItem = await kitchenRepo.createSealedBatch(
+        kitchen: kitchen,
+        menuName: 'Nasi Soto Ayam',
+        portionCount: 150,
+        riskCategory: FoodRiskCategory.high,
+        photo: CapturedWebpPhoto(
+          filePath: 'dummy_anomaly.webp',
+          bytes: Uint8List.fromList([1, 2, 3]),
+          sizeBytes: 3,
+        ),
+        isOffline: true,
+      );
+      final qr = batchItem.qrPayload;
+
+      final activeAnomaly = ClusterAlertEvent(
+        id: 'alert-anom-1',
+        sppgId: sppgId,
+        sppgName: kitchen.name,
+        batchId: qr.batchId,
+        batchCode: qr.batchCode,
+        menuName: qr.menuName,
+        reporterSchoolId: sdn1Id,
+        reporterSchoolName: 'SDN 1 Purwokerto',
+        stage: ClusterAlertStage.preConsumption,
+        symptomCount: 0,
+        broadcastEnabled: true,
+        pdfDispatched: true,
+        createdAtUtc: DateTime.now().toUtc().subtract(const Duration(minutes: 5)),
+        notes: 'Kuah tercium asam saat dibuka.',
+      );
+
+      final fakeAlertRepo = _FakeClusterAlertRepo(initialToday: [activeAnomaly]);
+      final nowUtc = DateTime.now().toUtc();
+      final scanCtx = VerifiedBatchScanContext(
+        payload: qr,
+        riskCategory: FoodRiskCategory.high,
+        timestampSource: BatchTimestampSource.serverVerified,
+        sealedAtUtc: batchItem.sealedAtUtc,
+        scannedAtUtc: nowUtc,
+        sppgName: kitchen.name,
+        sppgPublicKeyB64: pubB64,
+        weather: BmkgWeatherReading(
+          adm4Code: '33.02.26.1001',
+          temperatureC: 30.0,
+          source: BmkgSource.live,
+          observedAtUtc: nowUtc,
+        ),
+        dangerEvaluation: DangerZoneCalculator.evaluate(
+          riskCategory: FoodRiskCategory.high,
+          sealedAtUtc: batchItem.sealedAtUtc,
+          scanAtUtc: nowUtc,
+          temperatureC: 30.0,
+        ),
+        gpsWithinRadius: true,
+      );
+
+      // 1. School 3 opens G03 after scanning anomaly batch -> sees warning dialog + emergency banner
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(prefs),
+            appDatabaseProvider.overrideWithValue(db),
+            pendingSyncCountProvider.overrideWith((ref) => Stream.value(0)),
+            isOfflineProvider.overrideWith((ref) => Stream.value(true)),
+            clusterAlertRepositoryProvider.overrideWithValue(fakeAlertRepo),
+            batchSupplyChainTimelineProvider.overrideWith(
+              (ref, arg) async => SupplyChainTimelineData(
+                batchId: arg.batchId,
+                sealedAtUtc: arg.sealedAtUtc,
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: DangerZoneGateScreen(scanContext: scanCtx),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Batch Dilaporkan Anomali'), findsOneWidget);
+      await tester.tap(find.text('Saya Mengerti, Tahan Distribusi'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('PERINGATAN DARURAT: BATCH INI DILAPORKAN ANOMALI'),
+        findsOneWidget,
+      );
+
+      // 2. Courier K01 with remaining 100 portions inTransit sees Kembalikan Semua & completes return
+      final repo = SupabaseTraceabilityRepository(
+        client: null,
+        database: db,
+        ed25519Service: ed25519,
+      );
+      await repo.recordCourierScan(
+        kitchen: kitchen,
+        actor: courierUser,
+        qrPayload: qr,
+        mode: CourierScanMode.loadAtKitchen,
+        isOffline: true,
+      );
+      await repo.recordCourierScan(
+        kitchen: kitchen,
+        actor: courierUser,
+        qrPayload: qr,
+        mode: CourierScanMode.arriveAtSchool,
+        isOffline: true,
+        schoolId: sdn1Id,
+        schoolName: 'SDN 1 Purwokerto',
+        deliveredPortions: 50,
+        totalBatchPortions: 150,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(prefs),
+            appDatabaseProvider.overrideWithValue(db),
+            pendingSyncCountProvider.overrideWith((ref) => Stream.value(0)),
+            isOfflineProvider.overrideWith((ref) => Stream.value(true)),
+            clusterAlertRepositoryProvider.overrideWithValue(fakeAlertRepo),
+            traceabilityRepositoryProvider.overrideWithValue(repo),
+            authControllerProvider.overrideWith(
+              () => _FixedAuthController(
+                AuthState(
+                  status: AuthStatus.authenticated,
+                  profile: courierUser,
+                  kitchen: kitchen,
+                  institutionRole: InstitutionMemberRole.courier,
+                ),
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const CourierDashboardScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Switch to Dalam Perjalanan tab
+      await tester.tap(find.text('Dalam Perjalanan'));
+      await tester.pumpAndSettle();
+      expect(find.text('DARURAT ANOMALI · Tahan Pengiriman'), findsOneWidget);
+      expect(find.text('Kembalikan Semua'), findsOneWidget);
+
+      await tester.tap(find.text('Kembalikan Semua'));
+      await tester.pumpAndSettle();
+      expect(find.text('Kembalikan Semua ke SPPG?'), findsOneWidget);
+      await tester.tap(find.text('Ya, Kembalikan Semua'));
+      await tester.pumpAndSettle();
+
+      final deliveries = await repo.fetchCourierDeliveries(kitchen: kitchen);
+      expect(
+        deliveries
+            .where((d) => d.batch.id == qr.batchId && d.stage == CourierDeliveryFilter.inTransit)
+            .length,
+        0,
+      );
+      final returned = deliveries.where(
+        (d) =>
+            d.batch.id == qr.batchId &&
+            d.handover?.status == TransitHandoverDbStatus.handedOver,
+      );
+      expect(returned.length, 1);
+      expect(returned.first.handover?.deliveredPortions, 100);
     },
   );
 }

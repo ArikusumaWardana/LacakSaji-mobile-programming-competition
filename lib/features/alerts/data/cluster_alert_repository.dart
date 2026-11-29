@@ -54,6 +54,10 @@ abstract class ClusterAlertRepository {
     String? currentSchoolId,
   });
 
+  Future<List<ClusterAlertEvent>> fetchActiveAlertsForSppg({
+    required String sppgId,
+  });
+
   Stream<ClusterAlertEvent> watchRealtimeAlerts({
     required String sppgId,
     String? excludeSchoolId,
@@ -795,6 +799,90 @@ class SupabaseClusterAlertRepository implements ClusterAlertRepository {
   }
 
   @override
+  Future<List<ClusterAlertEvent>> fetchActiveAlertsForSppg({
+    required String sppgId,
+  }) async {
+    if (sppgId.isEmpty) {
+      return const [];
+    }
+    final cutoffUtc = _clockUtc().subtract(const Duration(hours: 48));
+    final byId = <String, ClusterAlertEvent>{};
+
+    final pendingRows = await _database.getPendingSyncItems();
+    for (final row in pendingRows) {
+      if (row.operationType != 'create_alert') {
+        continue;
+      }
+      try {
+        final decoded = jsonDecode(row.payloadJson);
+        if (decoded is! Map<String, dynamic>) {
+          continue;
+        }
+        final created = DateTime.tryParse('${decoded['created_at'] ?? ''}')?.toUtc() ??
+            row.createdAt.toUtc();
+        final resStatus = AlertResolutionStatus.fromDb(
+          decoded['resolution_status'] as String?,
+        );
+        final event = ClusterAlertEvent(
+          id: (decoded['id'] as String?) ?? row.entityId,
+          sppgId: (decoded['sppg_id'] as String?) ?? '',
+          sppgName: (decoded['sppg_name'] as String?) ?? 'Dapur SPPG Mitra',
+          batchId: (decoded['batch_id'] as String?) ?? '',
+          batchCode: (decoded['batch_code'] as String?) ?? '-',
+          menuName: (decoded['menu_name'] as String?) ?? 'Menu MBG',
+          reporterSchoolId: (decoded['reporter_school_id'] as String?) ?? '',
+          reporterSchoolName:
+              (decoded['reporter_school_name'] as String?) ?? 'Sekolah Mitra',
+          stage: ClusterAlertStage.fromDb(decoded['stage'] as String?),
+          symptomCount: (decoded['symptom_count'] as num?)?.toInt() ?? 0,
+          notes: decoded['notes'] as String?,
+          broadcastEnabled: decoded['broadcast_enabled'] != false,
+          sampleLabelCode: decoded['sample_label_code'] as String?,
+          pdfDispatched: decoded['pdf_dispatched'] == true,
+          createdAtUtc: created,
+          isPendingSync: true,
+          resolutionStatus: resStatus,
+        );
+        if (event.sppgId == sppgId &&
+            !event.createdAtUtc.isBefore(cutoffUtc) &&
+            (event.resolutionStatus == AlertResolutionStatus.active ||
+                event.resolutionStatus == AlertResolutionStatus.confirmedKlb)) {
+          byId[event.id] = event;
+        }
+      } catch (_) {
+        // Ignore malformed local payload.
+      }
+    }
+
+    final client = _client;
+    if (client != null) {
+      try {
+        final rows = List<Map<String, dynamic>>.from(
+          await client
+                  .from('cluster_alerts')
+                  .select('*')
+                  .eq('sppg_id', sppgId)
+                  .inFilter('resolution_status', const ['active', 'confirmed_klb'])
+                  .gte('created_at', cutoffUtc.toIso8601String())
+                  .order('created_at', ascending: false)
+                  .limit(30)
+              as List,
+        );
+        for (final row in rows) {
+          final event = await _enrichAlertRow(client, row);
+          byId[event.id] = event;
+        }
+      } catch (_) {
+        // Return local pending alerts when offline.
+      }
+    }
+
+    final result = byId.values.toList()
+      ..sort((a, b) => b.createdAtUtc.compareTo(a.createdAtUtc));
+    return result;
+  }
+
+  @override
   Future<int> syncPendingAlerts({String? schoolId, String? kitchenId}) async {
     final client = _client;
     if (client == null) {
@@ -839,3 +927,35 @@ final clusterAlertRepositoryProvider = Provider<ClusterAlertRepository>((ref) {
     backgroundSyncScheduler: ref.watch(backgroundSyncSchedulerProvider),
   );
 });
+
+final sppgActiveAlertsProvider =
+    FutureProvider.autoDispose.family<List<ClusterAlertEvent>, String>((
+      ref,
+      sppgId,
+    ) async {
+      if (sppgId.isEmpty) {
+        return const [];
+      }
+      return ref
+          .watch(clusterAlertRepositoryProvider)
+          .fetchActiveAlertsForSppg(sppgId: sppgId);
+    });
+
+final batchActiveAlertProvider = FutureProvider.autoDispose
+    .family<ClusterAlertEvent?, ({String sppgId, String batchId})>((
+      ref,
+      arg,
+    ) async {
+      if (arg.sppgId.isEmpty || arg.batchId.isEmpty) {
+        return null;
+      }
+      final list = await ref.watch(
+        sppgActiveAlertsProvider(arg.sppgId).future,
+      );
+      for (final alert in list) {
+        if (alert.batchId == arg.batchId) {
+          return alert;
+        }
+      }
+      return null;
+    });

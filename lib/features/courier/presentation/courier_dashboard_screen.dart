@@ -3,12 +3,14 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/constants/app_routes.dart';
+import '../../../core/network/connectivity_provider.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/editorial_widgets.dart';
 import '../../../core/widgets/lacak_buttons.dart';
 import '../../../core/widgets/lacak_feedback_states.dart';
+import '../../alerts/data/cluster_alert_repository.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../kitchen/domain/kitchen_models.dart';
 import '../../school/domain/danger_zone_calculator.dart';
@@ -29,6 +31,88 @@ class CourierDashboardScreen extends ConsumerStatefulWidget {
 class _CourierDashboardScreenState
     extends ConsumerState<CourierDashboardScreen> {
   CourierDeliveryFilter _filter = CourierDeliveryFilter.readyToLoad;
+  bool _returningAll = false;
+
+  Future<void> _confirmReturnAllToKitchen(CourierBatchDeliveryItem item) async {
+    if (_returningAll) {
+      return;
+    }
+    final auth = ref.read(authControllerProvider);
+    final kitchen = auth.kitchen;
+    final actor = auth.profile;
+    if (kitchen == null || actor == null) {
+      return;
+    }
+
+    final remaining = item.handover?.deliveredPortions;
+    final portionInfo = remaining != null && remaining > 0
+        ? ' ($remaining porsi)'
+        : '';
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppColors.bgCanvas,
+        title: Text(
+          'Kembalikan Semua ke SPPG?',
+          style: AppTypography.titleSection,
+        ),
+        content: Text(
+          'Batch ${item.batch.menuName} (${item.batch.batchCode})$portionInfo dilaporkan anomali oleh sekolah.\n\nSeluruh sisa muatan yang masih dalam perjalanan akan ditandai dikembalikan ke Dapur SPPG.',
+          style: AppTypography.bodyLarge,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Batal'),
+          ),
+          LacakDangerButton(
+            label: 'Ya, Kembalikan Semua',
+            icon: Icons.assignment_return_rounded,
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) {
+      return;
+    }
+
+    setState(() => _returningAll = true);
+    final isOffline = ref.read(isOfflineProvider).value ?? false;
+    try {
+      await ref
+          .read(traceabilityRepositoryProvider)
+          .returnRemainingBatchToKitchen(
+            kitchen: kitchen,
+            actor: actor,
+            item: item,
+            isOffline: isOffline,
+          );
+      invalidateTraceabilityProviders(ref);
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Sisa batch ${item.batch.batchCode} dicatat dikembalikan ke Dapur SPPG.',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal mencatat pengembalian: $error')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _returningAll = false);
+      }
+    }
+  }
 
   void _showHandoverSummarySheet(CourierBatchDeliveryItem item) {
     final batch = item.batch;
@@ -137,6 +221,9 @@ class _CourierDashboardScreenState
     }
 
     final allItems = deliveriesAsync.value ?? const <CourierBatchDeliveryItem>[];
+    final activeAlerts =
+        ref.watch(sppgActiveAlertsProvider(kitchen.id)).value ?? const [];
+    final activeAnomalyBatchIds = activeAlerts.map((a) => a.batchId).toSet();
     final readyCount = allItems
         .where((i) => i.stage == CourierDeliveryFilter.readyToLoad)
         .length;
@@ -239,6 +326,13 @@ class _CourierDashboardScreenState
                                     _CourierDeliveryTile(
                                       item: visible[i],
                                       showBottomDivider: i < visible.length - 1,
+                                      hasActiveAnomaly: activeAnomalyBatchIds
+                                          .contains(visible[i].batch.id),
+                                      isReturningAll: _returningAll,
+                                      onReturnAllTap: () =>
+                                          _confirmReturnAllToKitchen(
+                                            visible[i],
+                                          ),
                                       onTap: () {
                                         final stage = visible[i].stage;
                                         if (stage ==
@@ -366,11 +460,17 @@ class _CourierDeliveryTile extends StatelessWidget {
     required this.item,
     required this.showBottomDivider,
     required this.onTap,
+    this.hasActiveAnomaly = false,
+    this.isReturningAll = false,
+    this.onReturnAllTap,
   });
 
   final CourierBatchDeliveryItem item;
   final bool showBottomDivider;
   final VoidCallback onTap;
+  final bool hasActiveAnomaly;
+  final bool isReturningAll;
+  final VoidCallback? onReturnAllTap;
 
   @override
   Widget build(BuildContext context) {
@@ -392,32 +492,53 @@ class _CourierDeliveryTile extends StatelessWidget {
         thumbBg = AppColors.surfaceSoft;
         thumbFg = AppColors.primary;
       case CourierDeliveryFilter.inTransit:
-        statusText = handover != null
-            ? 'Berangkat ${formatWibTime(handover.effectiveDepartedAtUtc)}'
-            : 'Dalam Perjalanan';
-        statusColor = AppColors.warnFg;
-        thumbIcon = Icons.local_shipping_rounded;
-        thumbBg = AppColors.warnBg;
-        thumbFg = AppColors.warnFg;
+        if (hasActiveAnomaly) {
+          statusText = 'DARURAT ANOMALI · Tahan Pengiriman';
+          statusColor = AppColors.dangerFg;
+          thumbIcon = Icons.dangerous_rounded;
+          thumbBg = AppColors.dangerBg;
+          thumbFg = AppColors.dangerFg;
+        } else {
+          statusText = handover != null
+              ? 'Berangkat ${formatWibTime(handover.effectiveDepartedAtUtc)}'
+              : 'Dalam Perjalanan';
+          statusColor = AppColors.warnFg;
+          thumbIcon = Icons.local_shipping_rounded;
+          thumbBg = AppColors.warnBg;
+          thumbFg = AppColors.warnFg;
+        }
       case CourierDeliveryFilter.completed:
-        final transitMin = handover?.transitDurationMinutes;
-        statusText = transitMin != null
-            ? 'Tiba · Transit ${formatDurationMinutes(transitMin)}'
-            : 'Tiba di Sekolah';
-        statusColor = AppColors.safeFg;
-        thumbIcon = Icons.verified_rounded;
-        thumbBg = AppColors.safeBg;
-        thumbFg = AppColors.safeFg;
+        final isReturnedToKitchen =
+            handover?.status == TransitHandoverDbStatus.handedOver &&
+            handover?.schoolId == null;
+        if (isReturnedToKitchen) {
+          statusText = 'Dikembalikan ke Dapur SPPG';
+          statusColor = AppColors.dangerFg;
+          thumbIcon = Icons.assignment_return_rounded;
+          thumbBg = AppColors.dangerBg;
+          thumbFg = AppColors.dangerFg;
+        } else {
+          final transitMin = handover?.transitDurationMinutes;
+          statusText = transitMin != null
+              ? 'Tiba · Transit ${formatDurationMinutes(transitMin)}'
+              : 'Tiba di Sekolah';
+          statusColor = AppColors.safeFg;
+          thumbIcon = Icons.verified_rounded;
+          thumbBg = AppColors.safeBg;
+          thumbFg = AppColors.safeFg;
+        }
     }
 
-    return BorderlessThumbTile(
+    final tile = BorderlessThumbTile(
       title: batch.menuName,
       statusText: statusText,
       statusColor: statusColor,
       fallbackIcon: thumbIcon,
       fallbackBgColor: thumbBg,
       fallbackIconColor: thumbFg,
-      showBottomDivider: showBottomDivider,
+      showBottomDivider:
+          showBottomDivider &&
+          !(stage == CourierDeliveryFilter.inTransit && hasActiveAnomaly),
       onTap: onTap,
       metadata: [
         BorderlessMetaItem(
@@ -452,5 +573,42 @@ class _CourierDeliveryTile extends StatelessWidget {
         color: AppColors.primary,
       ),
     );
+
+    if (stage == CourierDeliveryFilter.inTransit &&
+        hasActiveAnomaly &&
+        onReturnAllTap != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          tile,
+          Padding(
+            padding: const EdgeInsets.only(bottom: AppSpacing.md),
+            child: OutlinedButton.icon(
+              onPressed: isReturningAll ? null : onReturnAllTap,
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
+                foregroundColor: AppColors.dangerFg,
+                backgroundColor: AppColors.dangerBg,
+                side: const BorderSide(color: AppColors.dangerBorder),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AppSpacing.radiusButton),
+                ),
+              ),
+              icon: const Icon(Icons.assignment_return_rounded, size: 20),
+              label: Text(
+                isReturningAll ? 'Memproses...' : 'Kembalikan Semua',
+                style: AppTypography.titleItem.copyWith(
+                  color: AppColors.dangerFg,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+          if (showBottomDivider) const Divider(height: 1),
+        ],
+      );
+    }
+
+    return tile;
   }
 }
