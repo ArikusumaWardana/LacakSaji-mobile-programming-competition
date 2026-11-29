@@ -45,31 +45,111 @@ class _CourierDashboardScreenState
     }
 
     final remaining = item.handover?.deliveredPortions;
-    final portionInfo = remaining != null && remaining > 0
-        ? ' ($remaining porsi)'
-        : '';
+    final remainingText = remaining != null && remaining > 0
+        ? '$remaining porsi'
+        : 'Seluruh sisa muatan';
 
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: AppColors.bgCanvas,
-        title: Text(
-          'Kembalikan Semua ke SPPG?',
-          style: AppTypography.titleSection,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppSpacing.radiusHero),
         ),
-        content: Text(
-          'Batch ${item.batch.menuName} (${item.batch.batchCode})$portionInfo dilaporkan anomali oleh sekolah.\n\nSeluruh sisa muatan yang masih dalam perjalanan akan ditandai dikembalikan ke Dapur SPPG.',
-          style: AppTypography.bodyLarge,
+        insetPadding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.xl,
+          vertical: AppSpacing.xxl,
+        ),
+        titlePadding: const EdgeInsets.fromLTRB(
+          AppSpacing.xl,
+          AppSpacing.xl,
+          AppSpacing.xl,
+          AppSpacing.md,
+        ),
+        contentPadding: const EdgeInsets.fromLTRB(
+          AppSpacing.xl,
+          0,
+          AppSpacing.xl,
+          AppSpacing.xl,
+        ),
+        actionsPadding: const EdgeInsets.fromLTRB(
+          AppSpacing.xl,
+          0,
+          AppSpacing.xl,
+          AppSpacing.xl,
+        ),
+        title: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: AppColors.dangerBg,
+                borderRadius: BorderRadius.circular(AppSpacing.radiusChip),
+              ),
+              child: const Icon(
+                Icons.assignment_return_rounded,
+                size: 20,
+                color: AppColors.dangerFg,
+              ),
+            ),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: Text(
+                'Kembalikan Semua ke SPPG?',
+                style: AppTypography.titleSection,
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(AppSpacing.md),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceSoft,
+                borderRadius: BorderRadius.circular(AppSpacing.radiusSurface),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.batch.menuName,
+                    style: AppTypography.titleItem,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${item.batch.batchCode} · $remainingText',
+                    style: AppTypography.captionMuted,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Text(
+              'Batch ini dilaporkan anomali oleh sekolah. Seluruh sisa muatan yang masih dalam perjalanan akan ditandai dikembalikan ke Dapur SPPG.',
+              style: AppTypography.bodyMedium,
+            ),
+          ],
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Batal'),
-          ),
-          LacakDangerButton(
-            label: 'Ya, Kembalikan Semua',
-            icon: Icons.assignment_return_rounded,
-            onPressed: () => Navigator.of(dialogContext).pop(true),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              LacakDangerButton(
+                label: 'Ya, Kembalikan Semua',
+                icon: Icons.assignment_return_rounded,
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              LacakSecondaryButton(
+                label: 'Batal',
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+              ),
+            ],
           ),
         ],
       ),

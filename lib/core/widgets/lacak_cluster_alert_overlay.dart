@@ -146,8 +146,15 @@ class LacakClusterAlertOverlay extends ConsumerWidget {
 
     return PopScope(
       canPop: false,
-      child: Material(
-        color: AppColors.bgCanvas,
+      child: HeroControllerScope.none(
+        child: Navigator(
+          onDidRemovePage: (_) {},
+          pages: [
+            MaterialPage<void>(
+              key: ValueKey('cluster-alert-overlay-${event.id}'),
+              child: Builder(
+                builder: (sheetContext) => Material(
+                  color: AppColors.bgCanvas,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -391,14 +398,22 @@ class LacakClusterAlertOverlay extends ConsumerWidget {
                               icon: Icons.verified_user_outlined,
                               onPressed: isAcknowledging
                                   ? null
-                                  : () =>
-                                        _openResolutionSheet(context, ref, auth),
+                                  : () => _openResolutionSheet(
+                                        sheetContext,
+                                        ref,
+                                        auth,
+                                      ),
                             ),
                           ],
                         ],
                       ),
                     ),
                   ),
+                ),
+              ),
+            ),
+          ],
+        ),
                 ),
               ),
             ),

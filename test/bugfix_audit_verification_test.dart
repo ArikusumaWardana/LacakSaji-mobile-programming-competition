@@ -24,6 +24,8 @@ import 'package:lacak_saji/core/theme/text_scale_provider.dart';
 import 'package:lacak_saji/core/widgets/lacak_cluster_alert_overlay.dart';
 import 'package:lacak_saji/features/alerts/data/cluster_alert_repository.dart';
 import 'package:lacak_saji/features/alerts/domain/cluster_alert_models.dart';
+import 'package:lacak_saji/features/alerts/presentation/cluster_alert_controller.dart';
+import 'package:lacak_saji/features/alerts/presentation/widgets/alert_resolution_sheet.dart';
 import 'package:lacak_saji/features/allergens/domain/allergen_models.dart';
 import 'package:lacak_saji/features/auth/domain/auth_models.dart';
 import 'package:lacak_saji/features/auth/presentation/auth_controller.dart';
@@ -1666,7 +1668,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Batch Dilaporkan Anomali'), findsOneWidget);
-      await tester.tap(find.text('Saya Mengerti, Tahan Distribusi'));
+      await tester.tap(find.text('Tahan Distribusi'));
       await tester.pumpAndSettle();
       expect(
         find.text('PERINGATAN DARURAT: BATCH INI DILAPORKAN ANOMALI'),
@@ -1755,6 +1757,101 @@ void main() {
       expect(returned.first.handover?.deliveredPortions, 100);
     },
   );
+
+  testWidgets(
+    'Tapping Klarifikasi on GlobalEmergencySyncHost SPPG overlay opens AlertResolutionSheet above overlay',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      const testSppgId = '11111111-1111-4111-8111-111111111111';
+      const kitchen = KitchenProfile(
+        id: testSppgId,
+        ownerUserId: 'admin-1',
+        regNumber: 'BGN-PWT-2026-001',
+        inviteCode: 'SPPG-PWT-01',
+        name: 'SPPG Purwokerto Utara',
+        adm4Code: '33.02.26.1001',
+        lat: -7.4201,
+        lng: 109.2314,
+        publicKey: 'dummy-public-key',
+        isVerified: true,
+      );
+      const sppgAdmin = UserProfile(
+        id: 'admin-1',
+        email: 'admin@sppg.id',
+        fullName: 'Admin SPPG',
+        role: UserRole.kitchen,
+      );
+      final alert = ClusterAlertEvent(
+        id: 'alert-clarify-1',
+        batchId: 'batch-clarify-1',
+        batchCode: 'BCH-2611-29HJ94',
+        menuName: 'Nasi Ayam Goreng & Pisang',
+        sppgId: testSppgId,
+        sppgName: 'SPPG Purwokerto Utara',
+        reporterSchoolId: 'school-2',
+        reporterSchoolName: 'SDN 2 Purwokerto',
+        stage: ClusterAlertStage.preConsumption,
+        symptomCount: 0,
+        broadcastEnabled: true,
+        createdAtUtc: DateTime.utc(2026, 11, 29, 8, 25),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(prefs),
+            appDatabaseProvider.overrideWithValue(db),
+            pendingSyncCountProvider.overrideWith((ref) => Stream.value(0)),
+            isOfflineProvider.overrideWith((ref) => Stream.value(true)),
+            authControllerProvider.overrideWith(
+              () => _FixedAuthController(
+                AuthState(
+                  status: AuthStatus.authenticated,
+                  profile: sppgAdmin,
+                  kitchen: kitchen,
+                  institutionRole: InstitutionMemberRole.admin,
+                ),
+              ),
+            ),
+            clusterAlertControllerProvider.overrideWith(
+              () => _FixedClusterAlertController(alert),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            builder: (context, child) => GlobalEmergencySyncHost(
+              child: child ?? const SizedBox.shrink(),
+            ),
+            home: const Scaffold(body: Text('Home')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final clarifyFinder = find.text('Klarifikasi / Ubah Status Darurat');
+      expect(clarifyFinder, findsOneWidget);
+      await tester.ensureVisible(clarifyFinder);
+      await tester.tap(clarifyFinder);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(AlertResolutionSheet), findsOneWidget);
+    },
+  );
+}
+
+class _FixedClusterAlertController extends ClusterAlertController {
+  _FixedClusterAlertController(this._alert);
+
+  final ClusterAlertEvent _alert;
+
+  @override
+  ClusterAlertOverlayState build() =>
+      ClusterAlertOverlayState(activeAlert: _alert);
 }
 
 class _CourierTestKitchenRepo extends Fake implements KitchenRepository {

@@ -8,6 +8,7 @@ import '../../../core/network/supabase_provider.dart';
 import '../../../core/notifications/local_notification_service.dart';
 import '../../../core/sync/workmanager_sync_dispatcher.dart';
 import '../../auth/presentation/auth_controller.dart';
+import '../../kitchen/presentation/kitchen_providers.dart';
 import '../data/school_repository.dart';
 import '../domain/school_models.dart';
 
@@ -66,6 +67,36 @@ final selectableWasteBatchesProvider =
             school: school,
             isOffline: isOffline,
           );
+    });
+
+final batchPackagingPhotoUrlProvider = FutureProvider.autoDispose
+    .family<String?, String>((ref, batchId) async {
+      if (batchId.isEmpty) {
+        return null;
+      }
+      final client = ref.watch(supabaseClientProvider);
+      if (client == null) {
+        return null;
+      }
+      try {
+        final row = await client
+            .from('food_batches')
+            .select('packaging_photo_url')
+            .eq('id', batchId)
+            .maybeSingle();
+        final path = (row?['packaging_photo_url'] as String?)?.trim() ?? '';
+        if (path.isEmpty) {
+          return null;
+        }
+        if (path.startsWith('http://') || path.startsWith('https://')) {
+          return path;
+        }
+        return await ref
+            .read(kitchenRepositoryProvider)
+            .createSignedPhotoUrl(path);
+      } catch (_) {
+        return null;
+      }
     });
 
 void invalidateSchoolProviders(WidgetRef ref) {

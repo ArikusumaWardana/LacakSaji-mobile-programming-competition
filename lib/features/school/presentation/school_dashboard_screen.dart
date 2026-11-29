@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -16,6 +14,7 @@ import '../../alerts/domain/cluster_alert_models.dart';
 import '../../auth/domain/auth_models.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../kitchen/domain/kitchen_models.dart';
+import '../../kitchen/presentation/widgets/kitchen_photo_builder.dart';
 import '../domain/danger_zone_calculator.dart';
 import '../domain/school_models.dart';
 import 'school_providers.dart';
@@ -836,7 +835,7 @@ class _SchoolDashboardBody extends StatelessWidget {
   }
 }
 
-class _InspectionCarouselCard extends StatelessWidget {
+class _InspectionCarouselCard extends ConsumerWidget {
   const _InspectionCarouselCard({
     required this.item,
     required this.onTap,
@@ -846,7 +845,7 @@ class _InspectionCarouselCard extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final String statusLabel;
     final Color placeholderBg;
     final Color placeholderFg;
@@ -870,28 +869,36 @@ class _InspectionCarouselCard extends StatelessWidget {
       placeholderIcon = Icons.verified_user_rounded;
     }
 
-    ImageProvider? localImage;
-    final path = item.localPhotoPath;
-    if (path != null && path.isNotEmpty && File(path).existsSync()) {
-      localImage = FileImage(File(path));
-    }
+    final packagingUrl =
+        ref.watch(batchPackagingPhotoUrlProvider(item.batchId)).asData?.value;
 
-    return FeaturedVisualCard(
-      width: 232,
-      height: 256,
-      image: localImage,
-      imagePlaceholder: Container(
-        color: placeholderBg,
-        alignment: Alignment.center,
-        padding: const EdgeInsets.only(bottom: 42),
-        child: Icon(placeholderIcon, size: 46, color: placeholderFg),
-      ),
-      badgeLabel:
-          '${item.bmkgTempC.toStringAsFixed(0)} C · ${formatDurationMinutes(item.elapsedMinutes)}',
-      badgeIcon: Icons.thermostat_rounded,
-      title: item.menuName,
-      subtitle: '$statusLabel · ${item.batchCode}',
-      onTap: onTap,
+    return KitchenBatchPhotoBuilder(
+      localPhotoPath: item.localPhotoPath,
+      storagePath: item.samplePhotoUrl,
+      builder: (context, resolvedSampleImage) {
+        final effectiveImage =
+            resolvedSampleImage ??
+            (packagingUrl != null && packagingUrl.isNotEmpty
+                ? NetworkImage(packagingUrl)
+                : null);
+        return FeaturedVisualCard(
+          width: 232,
+          height: 256,
+          image: effectiveImage,
+          imagePlaceholder: Container(
+            color: placeholderBg,
+            alignment: Alignment.center,
+            padding: const EdgeInsets.only(bottom: 42),
+            child: Icon(placeholderIcon, size: 46, color: placeholderFg),
+          ),
+          badgeLabel:
+              '${item.bmkgTempC.toStringAsFixed(0)} C · ${formatDurationMinutes(item.elapsedMinutes)}',
+          badgeIcon: Icons.thermostat_rounded,
+          title: item.menuName,
+          subtitle: '$statusLabel · ${item.batchCode}',
+          onTap: onTap,
+        );
+      },
     );
   }
 }

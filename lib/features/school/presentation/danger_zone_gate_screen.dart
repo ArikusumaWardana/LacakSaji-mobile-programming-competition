@@ -292,44 +292,139 @@ class _DangerZoneGateScreenState extends ConsumerState<DangerZoneGateScreen> {
         }
         showDialog<void>(
           context: context,
-          builder: (dialogContext) => AlertDialog(
-            backgroundColor: AppColors.bgCanvas,
-            title: Row(
-              children: [
-                const Icon(
-                  Icons.dangerous_rounded,
-                  color: AppColors.emergencyBg,
-                  size: 26,
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: Text(
-                    'Batch Dilaporkan Anomali',
-                    style: AppTypography.titleSection.copyWith(
-                      color: AppColors.dangerFg,
+          builder: (dialogContext) {
+            final cleanNote = activeBatchAlert.notes?.trim();
+            return AlertDialog(
+              backgroundColor: AppColors.bgCanvas,
+              insetPadding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.xl,
+                vertical: AppSpacing.lg,
+              ),
+              titlePadding: const EdgeInsets.fromLTRB(
+                AppSpacing.xl,
+                AppSpacing.xl,
+                AppSpacing.xl,
+                AppSpacing.sm,
+              ),
+              contentPadding: const EdgeInsets.fromLTRB(
+                AppSpacing.xl,
+                0,
+                AppSpacing.xl,
+                AppSpacing.md,
+              ),
+              actionsPadding: const EdgeInsets.fromLTRB(
+                AppSpacing.xl,
+                0,
+                AppSpacing.xl,
+                AppSpacing.xl,
+              ),
+              title: Row(
+                children: [
+                  const Icon(
+                    Icons.dangerous_rounded,
+                    color: AppColors.emergencyBg,
+                    size: 24,
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Expanded(
+                    child: Text(
+                      'Batch Dilaporkan Anomali',
+                      style: AppTypography.titleSection.copyWith(
+                        color: AppColors.dangerFg,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(AppSpacing.md),
+                    decoration: BoxDecoration(
+                      color: AppColors.dangerBg,
+                      borderRadius: BorderRadius.circular(
+                        AppSpacing.radiusControl,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Pelapor: ${activeBatchAlert.reporterSchoolName}',
+                          style: AppTypography.titleItem.copyWith(
+                            color: AppColors.dangerFg,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Batch ${ctx.payload.batchCode} · ${activeBatchAlert.stage.title}',
+                          style: AppTypography.captionMuted.copyWith(
+                            color: AppColors.dangerFg,
+                          ),
+                        ),
+                        if (cleanNote != null && cleanNote.isNotEmpty) ...[
+                          const SizedBox(height: AppSpacing.xs),
+                          Text(
+                            cleanNote,
+                            style: AppTypography.bodyMedium.copyWith(
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.md),
+                  Text(
+                    'Jangan bagikan makanan ini ke siswa. Tahan distribusi dan segera hubungi Dapur SPPG atau Puskesmas.',
+                    style: AppTypography.bodyMedium.copyWith(
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: () => Navigator.of(dialogContext).pop(),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(
+                        double.infinity,
+                        AppSpacing.secondaryButtonMinHeight,
+                      ),
+                      backgroundColor: AppColors.emergencyBg,
+                      foregroundColor: AppColors.emergencyFg,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(
+                          AppSpacing.radiusButton,
+                        ),
+                      ),
+                    ),
+                    child: const Text(
+                      'Tahan Distribusi',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ),
               ],
-            ),
-            content: Text(
-              '${activeBatchAlert.reporterSchoolName} melaporkan anomali pada batch ${ctx.payload.batchCode} (${activeBatchAlert.stage.title}).\n\nCatatan: ${activeBatchAlert.notes ?? 'Tidak ada catatan tambahan.'}\n\nJANGAN BAGIKAN makanan ini ke siswa. Tahan distribusi dan hubungi Dapur SPPG atau Puskesmas.',
-              style: AppTypography.bodyLarge,
-            ),
-            actions: [
-              LacakDangerButton(
-                label: 'Saya Mengerti, Tahan Distribusi',
-                onPressed: () => Navigator.of(dialogContext).pop(),
-              ),
-            ],
-          ),
+            );
+          },
         );
       });
     }
 
     final status = ctx.dangerEvaluation.status;
+    final hasAnomaly = activeBatchAlert != null;
     final isRed = status == DangerZoneStatus.red;
-    final isYellow = status == DangerZoneStatus.yellow;
+    final isEffectiveRed = isRed || hasAnomaly;
+    final isYellow = !isEffectiveRed && status == DangerZoneStatus.yellow;
+    final packagingPhotoUrl = ref
+        .watch(batchPackagingPhotoUrlProvider(ctx.payload.batchId))
+        .value;
     final effectiveAllergenEntries = schoolAllergens.isNotEmpty
         ? schoolAllergens
         : ctx.matchedAllergens;
@@ -338,16 +433,18 @@ class _DangerZoneGateScreenState extends ConsumerState<DangerZoneGateScreen> {
       schoolEntries: effectiveAllergenEntries,
     );
 
-    final Color heroBg = isRed
+    final Color heroBg = isEffectiveRed
         ? AppColors.dangerBg
         : (isYellow ? AppColors.warnBg : AppColors.safeBg);
-    final Color heroFg = isRed
+    final Color heroFg = isEffectiveRed
         ? AppColors.dangerFg
         : (isYellow ? AppColors.warnFg : AppColors.safeFg);
-    final IconData heroIcon = isRed
+    final IconData heroIcon = isEffectiveRed
         ? Icons.dangerous_rounded
         : (isYellow ? Icons.warning_amber_rounded : Icons.verified_user_rounded);
-    final String summaryStatusText = isRed
+    final String summaryStatusText = hasAnomaly
+        ? 'Anomali · Tahan'
+        : isRed
         ? 'Tahan Distribusi'
         : (isYellow ? 'Waspada' : 'Aman');
 
@@ -373,19 +470,22 @@ class _DangerZoneGateScreenState extends ConsumerState<DangerZoneGateScreen> {
                         child: Padding(
                           padding: const EdgeInsets.only(top: AppSpacing.sm),
                           child: FramedHeroHeader(
-                            height: 248,
+                            height: 268,
+                            image: packagingPhotoUrl != null
+                                ? NetworkImage(packagingPhotoUrl)
+                                : null,
                             imagePlaceholder: Container(
                               color: heroBg,
-                              alignment: Alignment.center,
-                              padding: const EdgeInsets.only(bottom: 56),
-                              child: Icon(heroIcon, size: 56, color: heroFg),
+                              alignment: Alignment.topCenter,
+                              padding: const EdgeInsets.only(top: 56),
+                              child: Icon(heroIcon, size: 52, color: heroFg),
                             ),
                             onBackTap: () => Navigator.of(context).maybePop(),
-                            actionIcon: isRed
+                            actionIcon: isEffectiveRed
                                 ? null
                                 : Icons.notification_important_rounded,
                             actionTooltip: 'Laporkan Makanan Bermasalah',
-                            onActionTap: isRed
+                            onActionTap: isEffectiveRed
                                 ? null
                                 : () => _stopAndReport(
                                     ctx,
@@ -393,8 +493,9 @@ class _DangerZoneGateScreenState extends ConsumerState<DangerZoneGateScreen> {
                                         'Petugas sekolah mencurigai makanan tercium basi sebelum uji visual selesai.',
                                   ),
                             title: ctx.payload.menuName,
-                            subtitle:
-                                '${status.bannerTitle} · ${ctx.payload.batchCode}',
+                            subtitle: hasAnomaly
+                                ? 'BATCH DILAPORKAN ANOMALI · ${ctx.payload.batchCode}'
+                                : '${status.bannerTitle} · ${ctx.payload.batchCode}',
                             metrics: [
                               HeroMetricItem(
                                 icon: Icons.schedule_rounded,
@@ -419,12 +520,12 @@ class _DangerZoneGateScreenState extends ConsumerState<DangerZoneGateScreen> {
                             0,
                           ),
                           child: LacakStatusBanner(
-                            level: LacakStatusLevel.emergency,
+                            level: LacakStatusLevel.danger,
                             icon: Icons.dangerous_rounded,
                             title:
                                 'PERINGATAN DARURAT: BATCH INI DILAPORKAN ANOMALI',
                             description:
-                                'Dilaporkan oleh ${activeBatchAlert.reporterSchoolName} (${activeBatchAlert.stage.title}). ${activeBatchAlert.notes ?? ''} JANGAN BAGIKAN makanan ini ke siswa.',
+                                'Dilaporkan oleh ${activeBatchAlert.reporterSchoolName} (${activeBatchAlert.stage.title}). ${(activeBatchAlert.notes ?? '').trim()} Jangan bagikan makanan ini ke siswa.'.trim(),
                           ),
                         ),
                       if (ctx.dangerEvaluation.hasClockSkew)
